@@ -1,0 +1,15 @@
+# Security
+
+## Reporting vulnerabilities
+
+Do not open a public issue for a suspected vulnerability. Until a dedicated private reporting address is established, use GitHub private vulnerability reporting for this repository.
+
+## Deployment guidance
+
+- Place canaries on isolated hosts or network segments with no production credentials or sensitive data.
+- Run as the dedicated unprivileged `canary` account. Use `CAP_NET_BIND_SERVICE` only when low ports are required.
+- Use mTLS or a scoped per-agent bearer token, restrict configuration and token files to the service account, and use a private CA where appropriate.
+- Treat captured payloads and source addresses as security-sensitive data. Configure retention, access control, and privacy handling accordingly.
+- Do not expose management endpoints on decoy interfaces. This agent makes only outbound control-plane connections.
+
+The decoys are detection controls, not sandboxes. They intentionally implement a narrow protocol surface and must not execute attacker input.

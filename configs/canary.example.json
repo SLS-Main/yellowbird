@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "agent": {
+    "id": "canary-lab-01",
+    "data_dir": "./data",
+    "capture_bytes": 512,
+    "max_connections": 256,
+    "max_spool_events": 10000,
+    "shutdown_timeout": "10s"
+  },
+  "orchestrator": {
+    "url": "",
+    "token": "",
+    "ca_file": "",
+    "client_certificate": "",
+    "client_key": "",
+    "heartbeat_interval": "30s",
+    "config_poll_interval": "60s"
+  },
+  "alerts": {
+    "variables": {
+      "organization": "Example Organization",
+      "environment": "lab"
+    },
+    "console": {
+      "enabled": true,
+      "filter": {},
+      "template": "{{ index .Variables \"organization\" }} canary: {{ upper .Protocol }} interaction from {{ .RemoteIP }} on {{ .ServiceID }}"
+    },
+    "file": {
+      "enabled": true,
+      "path": "./data/alerts.jsonl",
+      "filter": {},
+      "template": "{{ json . }}"
+    },
+    "webhooks": [
+      {
+        "id": "security-automation",
+        "enabled": false,
+        "url": "",
+        "headers": {"X-Canary-Agent": "{{ .AgentID }}"},
+        "filter": {"protocols": ["ssh", "smb", "rdp"]},
+        "content_type": "application/json",
+        "body_template": "{\"summary\":{{ quote (printf \"Canary %s activity from %s\" .Protocol .RemoteIP) }},\"event_id\":{{ quote .ID }},\"service\":{{ quote .ServiceID }}}"
+      }
+    ]
+  },
+  "services": [
+    {"id": "web", "enabled": true, "type": "http", "listen": "0.0.0.0:8080", "banner": "nginx"},
+    {"id": "web-secure", "enabled": true, "type": "https", "listen": "0.0.0.0:8443"},
+    {"id": "database-mysql", "enabled": true, "type": "mysql", "listen": "0.0.0.0:3306"},
+    {"id": "database-mssql", "enabled": true, "type": "mssql", "listen": "0.0.0.0:1433"},
+    {"id": "files", "enabled": true, "type": "smb", "listen": "0.0.0.0:4450"},
+    {"id": "transfer", "enabled": true, "type": "ftp", "listen": "0.0.0.0:2121"},
+    {"id": "shell", "enabled": true, "type": "ssh", "listen": "0.0.0.0:2222"},
+    {"id": "desktop", "enabled": true, "type": "rdp", "listen": "0.0.0.0:3389"}
+  ]
+}

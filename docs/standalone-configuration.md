@@ -1,0 +1,129 @@
+# Standalone Configuration
+
+Standalone mode is selected by leaving `orchestrator.url` empty. All service and alert settings are then read from the local JSON configuration supplied with `-config`.
+
+## Services
+
+Every service has an explicit `enabled` switch. It defaults to `true` for compatibility, but specifying it is recommended:
+
+```json
+{
+  "id": "shell",
+  "enabled": true,
+  "type": "ssh",
+  "listen": "0.0.0.0:2222",
+  "banner": "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13",
+  "metadata": {
+    "site": "head-office",
+    "asset_role": "jump-host"
+  }
+}
+```
+
+- Set `enabled` to `false` to retain a service definition without opening its port.
+- `listen` controls the interface and port. Use a specific canary interface instead of `0.0.0.0` when isolation requires it.
+- `banner` overrides the default protocol banner where the decoy supports a server-first banner.
+- `certificate` and `private_key` select a PEM certificate for HTTPS. If omitted, HTTPS generates a temporary self-signed certificate on startup.
+- `metadata` adds operator-defined labels to every event from the service.
+
+Run `canary -config /etc/canary/config.json -validate` after editing. Configuration changes currently require a service restart in standalone mode; orchestrated agents apply validated service changes remotely.
+
+## Alerts
+
+Three standalone destinations are available and can be used together:
+
+```json
+{
+  "alerts": {
+    "variables": {
+      "organization": "Example Corporation",
+      "environment": "production"
+    },
+    "console": {
+      "enabled": true,
+      "filter": {},
+      "template": "{{ index .Variables \"organization\" }} ALERT: {{ upper .Protocol }} access from {{ .RemoteIP }} to {{ .ServiceID }}"
+    },
+    "file": {
+      "enabled": true,
+      "path": "/var/lib/canary/alerts.jsonl",
+      "filter": {"protocols": ["ssh", "smb", "rdp"]},
+      "template": "{\"timestamp\":{{ json .OccurredAt }},\"source\":{{ quote .RemoteIP }},\"sensor\":{{ quote .AgentID }}}"
+    },
+    "webhooks": [
+      {
+        "id": "soc-webhook",
+        "enabled": true,
+        "url": "https://automation.example.net/hooks/canary",
+        "headers": {
+          "Authorization": "Bearer replace-with-a-secret",
+          "X-Canary-Sensor": "{{ .AgentID }}"
+        },
+        "filter": {"services": ["shell", "files"]},
+        "content_type": "application/json",
+        "body_template": "{\"title\":{{ quote (printf \"Canary alert on %s\" .ServiceID) }},\"source_ip\":{{ quote .RemoteIP }},\"labels\":{{ json .Metadata }}}"
+      }
+    ]
+  }
+}
+```
+
+- Console alerts are enabled by default and use structured agent logs.
+- File alerts are disabled by default. When enabled without a path, they use `<data_dir>/alerts.jsonl`. Each line is one complete JSON event and is synced before returning.
+- Webhooks send one JSON event per HTTPS POST. Any configured headers are included for authentication or routing.
+- Webhook events are queued separately on disk and retried every five seconds. A webhook removes an event only after a `2xx` response.
+- An empty filter matches every event. `services` matches service IDs and `protocols` matches service types. Values within a list are OR conditions; service and protocol filters are combined with AND.
+- `max_spool_events` bounds the main event spool and every webhook queue to prevent unlimited disk growth.
+
+## Alert templates
+
+Each destination has its own template, so fields can be added, renamed, omitted, or combined into custom wording. Templates use Go's non-executable `text/template` syntax.
+
+Available variables:
+
+| Variable | Description |
+| --- | --- |
+| `.ID` | Unique event ID |
+| `.AgentID` | Canary agent ID |
+| `.ServiceID` | Configured service ID |
+| `.Protocol` | `http`, `ssh`, `smb`, and so on |
+| `.OccurredAt` | Event time; use `.OccurredAt.Format "2006-01-02 15:04:05Z07:00"` for custom formatting |
+| `.RemoteAddr` | Source address and port |
+| `.RemoteIP` | Source IP only |
+| `.RemotePort` | Source port only |
+| `.LocalAddr` | Local listener address |
+| `.Action` | Interaction type |
+| `.Payload` | Base64-encoded bounded payload sample |
+| `.Metadata` | Service and protocol metadata map |
+| `.Variables` | User-defined values from `alerts.variables` |
+
+Available helpers:
+
+- `json VALUE` serializes any value as JSON.
+- `quote STRING` safely emits a JSON string, including quotes.
+- `upper STRING` and `lower STRING` change case.
+- `join LIST SEPARATOR` joins strings.
+- `default FALLBACK VALUE` supplies a fallback for an empty value.
+- Standard template functions such as `printf`, `if`, `with`, and `index` are also available.
+
+Use `quote` or `json` for every interpolated value inside a JSON template. For example:
+
+```text
+{"message":{{ quote (printf "Unexpected %s access" .Protocol) }},"source":{{ quote .RemoteIP }}}
+```
+
+Metadata values can be included with `index`, and `default` handles absent keys:
+
+```text
+Site: {{ index .Metadata "site" | default "unknown" }}
+```
+
+Global user-defined variables are useful for organization names, environments, routing identifiers, and wording shared by multiple destinations:
+
+```text
+{{ index .Variables "organization" }} / {{ index .Variables "environment" }}
+```
+
+An empty console template uses the default human-readable message. Empty file and webhook templates use the complete JSON event. Unknown variables, invalid syntax, and templates larger than 64 KiB are rejected during configuration validation. Rendered alerts are limited to 1 MiB.
+
+Configuration files can contain webhook credentials and private-key paths. Restrict them to the `canary` service account with mode `0600`.
