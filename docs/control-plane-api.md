@@ -1,6 +1,6 @@
 # Control-Plane API v1
 
-All endpoints require TLS. Agents authenticate with `Authorization: Bearer <token>`, mTLS, or both. Servers must authorize the credential for the agent ID in the path.
+All endpoints require TLS. Agents authenticate with `Authorization: Bearer <token>`, mTLS, or both. Servers must authorize the credential for the agent ID in the path. Use an HTTPS base URL without embedded credentials, query or fragment. The agent does not follow redirects.
 
 ## Upload events
 
@@ -32,4 +32,6 @@ The agent sends `If-None-Match` when an ETag is known. Return `304` when unchang
 }
 ```
 
-The body limit is 1 MiB. Revisions are opaque. The agent validates the complete document and retains its last known good configuration when an update fails.
+The response must contain one JSON document of at most 1 MiB. Revisions are opaque. `services` is a required replacement array; an explicit `[]` disables all listeners. Omitted limits revert to bootstrap values. `capture_bytes` and `max_connections` can be lowered up to the local ceilings; `capture_bytes: 0` disables payload retention. Remote services cannot specify local certificate or key paths. Remote HTTPS listeners use generated certificates.
+
+An ETag is accepted only after validation, socket preparation and persistence succeed. Failed changes leave the running configuration and previous ETag intact. Repeating an unchanged configuration does not restart listeners. Heartbeats report the active revision and enabled service count. Use a new revision for every change.

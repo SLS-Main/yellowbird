@@ -56,13 +56,19 @@ func Compile(name, source, fallback string) (*Renderer, error) {
 	return renderer, nil
 }
 
+type limitedBuffer struct{ bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if len(p) > maxRendered-b.Len() {
+		return 0, fmt.Errorf("rendered alert exceeds %d bytes", maxRendered)
+	}
+	return b.Buffer.Write(p)
+}
+
 func (r *Renderer) Render(event Event) (string, error) {
-	var output bytes.Buffer
+	var output limitedBuffer
 	if err := r.template.Execute(&output, event); err != nil {
 		return "", err
-	}
-	if output.Len() > maxRendered {
-		return "", fmt.Errorf("rendered alert exceeds %d bytes", maxRendered)
 	}
 	return output.String(), nil
 }

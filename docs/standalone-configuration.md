@@ -1,6 +1,6 @@
 # Standalone Configuration
 
-Standalone mode is selected by leaving `orchestrator.url` empty. All service and alert settings are then read from the local JSON configuration supplied with `-config`.
+Standalone mode is selected by leaving `orchestrator.url` empty. All service and alert settings are then read from the local JSON configuration supplied with `-config`. Cached remote settings are ignored. Set `agent.capture_bytes` to `0` for metadata-only alerts. HTTP metadata omits URL query strings.
 
 ## Services
 
@@ -22,7 +22,7 @@ Every service has an explicit `enabled` switch. It defaults to `true` for compat
 
 - Set `enabled` to `false` to retain a service definition without opening its port.
 - `listen` controls the interface and port. Use a specific canary interface instead of `0.0.0.0` when isolation requires it.
-- `banner` overrides the default protocol banner where the decoy supports a server-first banner.
+- `banner` sets the HTTP(S) Server header or the SSH/FTP greeting. The agent adds the required line ending to SSH/FTP greetings.
 - `certificate` and `private_key` select a PEM certificate for HTTPS. If omitted, HTTPS generates a temporary self-signed certificate on startup.
 - `metadata` adds operator-defined labels to every event from the service.
 
@@ -69,11 +69,11 @@ Three standalone destinations are available and can be used together:
 ```
 
 - Console alerts are enabled by default and use structured agent logs.
-- File alerts are disabled by default. When enabled without a path, they use `<data_dir>/alerts.jsonl`. Each line is one complete JSON event and is synced before returning.
-- Webhooks send one JSON event per HTTPS POST. Any configured headers are included for authentication or routing.
-- Webhook events are queued separately on disk and retried every five seconds. A webhook removes an event only after a `2xx` response.
+- File alerts are disabled by default. When enabled without a path, they use `<data_dir>/alerts.jsonl`. The default template writes one JSON event per line. Custom output is appended with a newline and synced. Plan log rotation and restart to reopen a renamed file.
+- Webhooks send one event per HTTPS POST with optional custom headers. The default content type is JSON. The agent refuses redirects.
+- Each webhook has a separate queue under `<data_dir>/webhooks/` keyed by ID and URL. The queue stores the complete event, including any enabled payload sample. Templates are applied at delivery time. Failed requests retry every five seconds until a direct `2xx` response. Receivers should deduplicate by event ID.
 - An empty filter matches every event. `services` matches service IDs and `protocols` matches service types. Values within a list are OR conditions; service and protocol filters are combined with AND.
-- `max_spool_events` bounds the main event spool and every webhook queue to prevent unlimited disk growth.
+- `max_spool_events` limits pending events per queue. New arrivals to a full queue are dropped and logged. Invalid stored JSON is moved aside as `.corrupt`; locally unrenderable webhook events are retained as `.rejected`. Inspect and remove these files according to retention policy. They are outside the pending-event limit.
 
 ## Alert templates
 
@@ -124,6 +124,6 @@ Global user-defined variables are useful for organization names, environments, r
 {{ index .Variables "organization" }} / {{ index .Variables "environment" }}
 ```
 
-An empty console template uses the default human-readable message. Empty file and webhook templates use the complete JSON event. Unknown variables, invalid syntax, and templates larger than 64 KiB are rejected during configuration validation. Rendered alerts are limited to 1 MiB.
+An empty console template uses the default human-readable message. Empty file and webhook templates use the complete JSON event. Validation checks syntax, a sample render and the 64 KiB source limit. It cannot exercise every conditional branch or verify every metadata key. Rendered alerts are limited to 1 MiB.
 
 Configuration files can contain webhook credentials and private-key paths. Restrict them to the `canary` service account with mode `0600`.

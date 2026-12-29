@@ -28,6 +28,17 @@ func TestUnknownVariableIsRejected(t *testing.T) {
 	}
 }
 
+func TestOutputLimitDuringRender(t *testing.T) {
+	r, err := Compile("bounded", `{{range .Metadata}}{{$.Action}}{{end}}`, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Render(Event{Action: strings.Repeat("x", maxRendered/2+1), Metadata: map[string]string{"one": "", "two": ""}})
+	if err == nil {
+		t.Fatal("expected output limit error")
+	}
+}
+
 func TestQuoteProducesJSONSafeValue(t *testing.T) {
 	renderer, err := Compile("test", `{"message":{{ quote .Action }}}`, "")
 	if err != nil {

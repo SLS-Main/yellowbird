@@ -9,11 +9,11 @@ The platform favors safe deception, reliable alerting, constrained privileges, a
 The agent has four boundaries:
 
 1. The configuration package owns strict schema validation and keeps bootstrap trust settings local.
-2. The service supervisor owns listeners and atomically rolls back an invalid remote service set.
-3. The event spool persists every interaction before attempting delivery. Delivery is at least once; the orchestrator deduplicates by event ID.
-4. The orchestrator client owns TLS, authentication, heartbeat, alert upload, and configuration polling.
+2. The service supervisor prepares a complete replacement before starting handlers. It duplicates existing TCP sockets for unchanged listen addresses and reserves new ports. A failed bind, certificate load or cache write discards the staged sockets. Address changes that conflict with a live socket (such as changing a wildcard to a specific IP on the same port) require an intermediate configuration or restart.
+3. Local alerts and managed delivery share one event ID. Each network destination owns a bounded queue. The agent syncs files and publishes them by rename; retries can duplicate delivery, so receivers deduplicate by event ID. Standalone console and file alerts need no managed queue.
+4. The orchestrator client handles authenticated TLS. Heartbeat, alert upload and configuration polling run independently, with at most one in-flight request for each task. A listener failure ends the agent with an error so a supervisor can restart it.
 
-Services bind only after all configuration has validated. Each connection has deadlines, input capture is bounded, HTTP headers are capped, and no decoy invokes a shell or external process.
+Only a managed agent reads its last accepted remote configuration. At startup an invalid or unusable cache falls back to the local configuration. Each connection has deadlines, input capture is bounded, HTTP headers are capped, and no decoy invokes a shell or external process.
 
 ## Control planes
 

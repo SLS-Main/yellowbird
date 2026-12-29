@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,107 +18,128 @@ import (
 	"github.com/open-canary-platform/canary/internal/events"
 	"github.com/open-canary-platform/canary/internal/orchestrator"
 	"github.com/open-canary-platform/canary/internal/service"
+	"github.com/open-canary-platform/canary/internal/storage"
 )
 
 type Agent struct {
-	logger   *slog.Logger
-	spool    *events.Spool
-	client   *orchestrator.Client
+	logger    *slog.Logger
+	bootstrap config.Config
+	version   string
+	alerts    *alerts.Manager
+	client    *orchestrator.Client
+	spool     *events.Spool
+	cachePath string
+	failed    chan error
+
+	// Only the configuration worker changes listeners. Heartbeats and
+	// Status read the published snapshot without waiting for network I/O.
 	manager  *service.Manager
-	alerts   *alerts.Manager
-	config   config.Config
-	version  string
-	revision string
 	etag     string
 	mu       sync.RWMutex
-	control  sync.WaitGroup
+	current  config.Config
+	revision string
 }
 
 func New(cfg config.Config, version string, logger *slog.Logger) (*Agent, error) {
 	if err := cfg.Prepare(); err != nil {
 		return nil, err
 	}
-	a := &Agent{logger: logger, config: cfg, version: version, spool: events.NewSpool(cfg.Agent.DataDir, cfg.Agent.MaxSpoolEvents)}
-	a.loadPersistedRemote()
-	alertManager, err := alerts.New(a.config.Alerts, a.config.Agent.DataDir, a.config.Agent.MaxSpoolEvents, logger)
-	if err != nil {
-		return nil, err
+	a := &Agent{
+		logger: logger, bootstrap: cfg, current: cfg, version: version,
+		failed: make(chan error, 1),
 	}
-	a.alerts = alertManager
-	a.manager = service.NewManagerWithLimit(a.config.Agent.ID, a.config.Agent.CaptureBytes, a.config.Agent.MaxConnections, logger, a.record)
-	if a.config.Orchestrator.URL != "" {
-		client, err := orchestrator.New(a.config)
+	if cfg.Orchestrator.URL != "" {
+		client, err := orchestrator.New(cfg)
 		if err != nil {
-			_ = a.alerts.Close()
 			return nil, err
 		}
 		a.client = client
+		dir := storage.Scope(filepath.Join(cfg.Agent.DataDir, "managed"), cfg.Agent.ID, strings.TrimRight(cfg.Orchestrator.URL, "/"))
+		if err := os.MkdirAll(filepath.Join(dir, "events"), 0o700); err != nil {
+			return nil, fmt.Errorf("create managed state: %w", err)
+		}
+		a.spool = events.NewSpool(dir, cfg.Agent.MaxSpoolEvents)
+		a.cachePath = filepath.Join(dir, "configuration.remote.json")
+	}
+	var err error
+	a.alerts, err = alerts.New(cfg.Alerts, cfg.Agent.DataDir, cfg.Agent.MaxSpoolEvents, logger)
+	if err != nil {
+		return nil, err
 	}
 	return a, nil
 }
 
-func (a *Agent) Run(ctx context.Context) error {
-	alertCtx, stopAlerts := context.WithCancel(context.Background())
-	a.alerts.Start(alertCtx)
-	a.mu.RLock()
-	services := a.config.ActiveServices()
-	a.mu.RUnlock()
-	if err := a.manager.Start(services); err != nil {
-		stopAlerts()
-		_ = a.alerts.Close()
-		return err
-	}
-	a.logger.Info("agent started", "id", a.config.Agent.ID, "services", len(services), "standalone", a.client == nil)
+func (a *Agent) Run(parent context.Context) (err error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer func() {
+		cancel()
+		if a.client != nil {
+			a.client.Close()
+		}
+		err = errors.Join(err, a.alerts.Close())
+	}()
 	if a.client != nil {
-		a.control.Add(1)
-		go func() { defer a.control.Done(); a.controlLoop(ctx) }()
+		if err := a.restore(ctx); err != nil && !errors.Is(err, os.ErrNotExist) {
+			a.logger.Warn("cached configuration unavailable; using bootstrap", "error", err)
+		}
 	}
-	<-ctx.Done()
-	a.control.Wait()
-	shutdown, cancel := context.WithTimeout(context.Background(), a.config.Agent.ShutdownTimeout)
-	defer cancel()
-	err := a.manager.Stop(shutdown)
-	stopAlerts()
-	if alertErr := a.alerts.Close(); err == nil {
-		err = alertErr
+	if a.manager == nil {
+		if err := a.apply(ctx, a.bootstrap, "", nil); err != nil {
+			return err
+		}
 	}
-	return err
+	a.alerts.Start(ctx)
+	a.logger.Info("agent started", "id", a.bootstrap.Agent.ID, "services", len(a.current.ActiveServices()), "standalone", a.client == nil)
+
+	var workers sync.WaitGroup
+	if a.client != nil {
+		schedule := func(interval time.Duration, task func(context.Context)) {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				ticker := time.NewTicker(interval)
+				defer ticker.Stop()
+				for ctx.Err() == nil {
+					task(ctx)
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+					}
+				}
+			}()
+		}
+		schedule(a.bootstrap.Orchestrator.HeartbeatInterval, a.sendHeartbeat)
+		schedule(a.bootstrap.Orchestrator.ConfigPollInterval, a.pollConfiguration)
+		schedule(2*time.Second, a.flush)
+	}
+	select {
+	case <-ctx.Done():
+	case err = <-a.failed:
+		// Stop claiming health after a listener dies. systemd can restart us.
+	}
+	cancel()
+	workers.Wait()
+	shutdown, stop := context.WithTimeout(context.Background(), a.bootstrap.Agent.ShutdownTimeout)
+	defer stop()
+	return errors.Join(err, a.manager.Stop(shutdown))
+}
+
+func (a *Agent) fail(err error) {
+	select {
+	case a.failed <- err:
+	default:
+	}
 }
 
 func (a *Agent) record(event events.Event) {
 	events.Normalize(&event)
-	if err := a.spool.Put(event); err != nil {
-		a.logger.Error("failed to persist alert", "service", event.ServiceID, "error", err)
-	}
-	a.alerts.Notify(event)
-}
-
-func (a *Agent) controlLoop(ctx context.Context) {
-	a.mu.RLock()
-	heartbeatEvery := a.config.Orchestrator.HeartbeatInterval
-	pollEvery := a.config.Orchestrator.ConfigPollInterval
-	a.mu.RUnlock()
-	heartbeat := time.NewTicker(heartbeatEvery)
-	poll := time.NewTicker(pollEvery)
-	flush := time.NewTicker(2 * time.Second)
-	defer heartbeat.Stop()
-	defer poll.Stop()
-	defer flush.Stop()
-	a.sendHeartbeat(ctx)
-	a.pollConfiguration(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			a.flush(ctx)
-			return
-		case <-flush.C:
-			a.flush(ctx)
-		case <-heartbeat.C:
-			a.sendHeartbeat(ctx)
-		case <-poll.C:
-			a.pollConfiguration(ctx)
+	if a.spool != nil {
+		if err := a.spool.Put(event); err != nil {
+			a.logger.Error("failed to persist alert", "service", event.ServiceID, "error", err)
 		}
 	}
+	a.alerts.Notify(event)
 }
 
 func (a *Agent) flush(ctx context.Context) {
@@ -128,7 +152,9 @@ func (a *Agent) flush(ctx context.Context) {
 		return
 	}
 	if err := a.client.SendEvents(ctx, pending); err != nil {
-		a.logger.Warn("event delivery failed", "count", len(pending), "error", err)
+		if ctx.Err() == nil {
+			a.logger.Warn("event delivery failed", "count", len(pending), "error", err)
+		}
 		return
 	}
 	if err := a.spool.Remove(pending); err != nil {
@@ -136,90 +162,99 @@ func (a *Agent) flush(ctx context.Context) {
 	}
 }
 
-func (a *Agent) sendHeartbeat(ctx context.Context) {
+func (a *Agent) snapshot() (string, int) {
 	a.mu.RLock()
-	revision, count := a.revision, len(a.config.ActiveServices())
-	a.mu.RUnlock()
-	if err := a.client.Heartbeat(ctx, a.version, revision, count); err != nil {
+	defer a.mu.RUnlock()
+	return a.revision, len(a.current.ActiveServices())
+}
+
+func (a *Agent) sendHeartbeat(ctx context.Context) {
+	revision, count := a.snapshot()
+	if err := a.client.Heartbeat(ctx, a.version, revision, count); err != nil && ctx.Err() == nil {
 		a.logger.Warn("heartbeat failed", "error", err)
 	}
 }
 
 func (a *Agent) pollConfiguration(ctx context.Context) {
-	a.mu.RLock()
-	etag, current := a.etag, a.config
-	a.mu.RUnlock()
-	body, nextETag, changed, err := a.client.Configuration(ctx, etag)
+	body, etag, changed, err := a.client.Configuration(ctx, a.etag)
 	if err != nil {
-		a.logger.Warn("configuration poll failed", "error", err)
+		if ctx.Err() == nil {
+			a.logger.Warn("configuration poll failed", "error", err)
+		}
 		return
 	}
 	if !changed {
 		return
 	}
-	next, revision, err := config.ParseRemote(body, current)
+	next, revision, err := config.ParseRemote(body, a.bootstrap)
+	if err == nil {
+		err = a.apply(ctx, next, revision, body)
+	}
 	if err != nil {
 		a.logger.Error("remote configuration rejected", "error", err)
 		return
 	}
-	if err := a.replaceServices(ctx, current, next); err != nil {
-		a.logger.Error("remote configuration apply failed", "revision", revision, "error", err)
-		return
-	}
-	a.mu.Lock()
-	a.config, a.revision, a.etag = next, revision, nextETag
-	a.mu.Unlock()
-	if err := a.persistRemote(body); err != nil {
-		a.logger.Error("persist remote configuration", "error", err)
-	}
-	a.logger.Info("remote configuration applied", "revision", revision, "services", len(next.ActiveServices()))
+	a.etag = etag
 }
 
-func (a *Agent) replaceServices(ctx context.Context, old, next config.Config) error {
-	timeout, cancel := context.WithTimeout(ctx, old.Agent.ShutdownTimeout)
-	defer cancel()
-	if err := a.manager.Stop(timeout); err != nil {
-		return fmt.Errorf("stop current services: %w", err)
-	}
-	replacement := service.NewManagerWithLimit(next.Agent.ID, next.Agent.CaptureBytes, next.Agent.MaxConnections, a.logger, a.record)
-	if err := replacement.Start(next.ActiveServices()); err != nil {
-		rollback := service.NewManagerWithLimit(old.Agent.ID, old.Agent.CaptureBytes, old.Agent.MaxConnections, a.logger, a.record)
-		if rollbackErr := rollback.Start(old.ActiveServices()); rollbackErr != nil {
-			return fmt.Errorf("start replacement: %v; rollback failed: %w", err, rollbackErr)
-		}
-		a.manager = rollback
+func (a *Agent) restore(ctx context.Context) error {
+	body, err := os.ReadFile(a.cachePath)
+	if err != nil {
 		return err
 	}
-	a.manager = replacement
+	next, revision, err := config.ParseRemote(body, a.bootstrap)
+	if err != nil {
+		return err
+	}
+	return a.apply(ctx, next, revision, nil)
+}
+
+// apply performs all fallible preparation before retiring any listeners.
+// A nil body means startup from local or already-persisted configuration.
+func (a *Agent) apply(ctx context.Context, next config.Config, revision string, body []byte) error {
+	changed := a.manager == nil || !reflect.DeepEqual(next, a.current)
+	if !changed && revision == a.revision {
+		return nil
+	}
+	var staged *service.Manager
+	if changed {
+		var err error
+		staged, err = service.Prepare(ctx, next, a.manager, a.record, a.fail)
+		if err != nil {
+			return err
+		}
+	}
+	err := ctx.Err()
+	if err == nil && body != nil {
+		err = storage.Write(a.cachePath, body)
+	}
+	if err != nil {
+		if staged != nil {
+			staged.Discard()
+		}
+		return err
+	}
+	if staged != nil {
+		old := a.manager
+		a.manager = staged
+		staged.Start()
+		if old != nil {
+			drain, cancel := context.WithTimeout(ctx, a.bootstrap.Agent.ShutdownTimeout)
+			defer cancel()
+			if err := old.Stop(drain); err != nil {
+				a.logger.Warn("forced previous listeners closed", "error", err)
+			}
+		}
+	}
+	a.mu.Lock()
+	a.current, a.revision = next, revision
+	a.mu.Unlock()
+	a.logger.Info("configuration active", "revision", revision, "services", len(next.ActiveServices()))
 	return nil
 }
 
-func (a *Agent) persistRemote(body []byte) error {
-	path := filepath.Join(a.config.Agent.DataDir, "configuration.remote.json")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, body, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-func (a *Agent) loadPersistedRemote() {
-	path := filepath.Join(a.config.Agent.DataDir, "configuration.remote.json")
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	next, revision, err := config.ParseRemote(body, a.config)
-	if err != nil {
-		a.logger.Warn("ignoring invalid persisted configuration", "error", err)
-		return
-	}
-	a.config, a.revision = next, revision
-}
-
 func (a *Agent) Status() []byte {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	b, _ := json.Marshal(map[string]any{"agent_id": a.config.Agent.ID, "revision": a.revision, "services": len(a.config.ActiveServices())})
+	revision, count := a.snapshot()
+	b, _ := json.Marshal(map[string]any{"agent_id": a.bootstrap.Agent.ID, "revision": revision, "services": count})
 	return b
 }

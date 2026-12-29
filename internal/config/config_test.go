@@ -1,6 +1,48 @@
 package config
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
+
+func TestBootstrapLimits(t *testing.T) {
+	cfg, err := Parse([]byte(`{"agent":{"id":"lab","capture_bytes":0,"max_connections":3}}`))
+	if err != nil || cfg.Agent.CaptureBytes != 0 {
+		t.Fatalf("capture disabled: %#v %v", cfg.Agent, err)
+	}
+	for _, extra := range []string{
+		``, `,"services":null`, `,"services":[],"capture_bytes":1`,
+		`,"services":[],"max_connections":4`, `,"services":[],"max_connections":0`,
+		`,"services":[{"id":"web","type":"https","listen":":443","certificate":"cert","private_key":"key"}]`,
+		`,"services":[],"agent":{"id":"other"}`,
+	} {
+		if _, _, err := ParseRemote([]byte(`{"version":1,"revision":"v2"`+extra+`}`), cfg); err == nil {
+			t.Errorf("accepted remote fields %s", extra)
+		}
+	}
+	next, _, err := ParseRemote([]byte(`{"version":1,"revision":"v2","services":[],"capture_bytes":0}`), cfg)
+	if err != nil || next.Agent.CaptureBytes != 0 || len(next.Services) != 0 {
+		t.Fatalf("explicit empty service list: %#v %v", next, err)
+	}
+}
+
+func TestInvalidEndpointsAndPorts(t *testing.T) {
+	for _, endpoint := range []string{"http://localhost", "https://", "https://user:pass@local", "https://host#fragment", "https://host:70000", "https://host?a=b"} {
+		body := fmt.Sprintf(`{"agent":{"id":"lab"},"orchestrator":{"url":%q,"token":"abc"}}`, endpoint)
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Errorf("accepted orchestrator URL %s", endpoint)
+		}
+	}
+	if _, err := Parse([]byte(`{"agent":{"id":"lab"},"orchestrator":{"url":"https://host"}}`)); err == nil {
+		t.Error("accepted unauthenticated control plane")
+	}
+	for _, port := range []string{"", "0", "http", "-1", "65536"} {
+		body := fmt.Sprintf(`{"agent":{"id":"lab"},"services":[{"id":"web","type":"http","listen":":%s"}]}`, port)
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Errorf("accepted invalid port %s", port)
+		}
+	}
+}
 
 func TestParseDefaults(t *testing.T) {
 	cfg, err := Parse([]byte(`{"version":1,"agent":{"id":"node-1","data_dir":"/tmp/canary"},"orchestrator":{},"services":[{"id":"ssh","type":"ssh","listen":"127.0.0.1:2222"}]}`))

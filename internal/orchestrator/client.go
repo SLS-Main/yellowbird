@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-canary-platform/canary/internal/config"
 	"github.com/open-canary-platform/canary/internal/events"
+	"github.com/open-canary-platform/canary/internal/outbound"
 )
 
 type Client struct {
@@ -59,54 +60,76 @@ func New(cfg config.Config) (*Client, error) {
 		}
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
-	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: http.ProxyFromEnvironment, MaxIdleConns: 4, IdleConnTimeout: 60 * time.Second}
-	return &Client{baseURL: strings.TrimRight(cfg.Orchestrator.URL, "/"), agentID: cfg.Agent.ID, token: cfg.Orchestrator.Token, http: &http.Client{Transport: transport, Timeout: 15 * time.Second}}, nil
+	return &Client{
+		baseURL: strings.TrimRight(cfg.Orchestrator.URL, "/"),
+		agentID: cfg.Agent.ID, token: cfg.Orchestrator.Token,
+		http: outbound.Client(tlsConfig, 15*time.Second),
+	}, nil
 }
+
+func (c *Client) Close() { c.http.CloseIdleConnections() }
 
 func (c *Client) SendEvents(ctx context.Context, pending []events.Pending) error {
 	items := make([]events.Event, len(pending))
 	for i := range pending {
 		items[i] = pending[i].Event
 	}
-	return c.jsonRequest(ctx, http.MethodPost, c.agentPath("events"), items, nil, "")
+	return c.post(ctx, "events", items)
 }
 
 func (c *Client) Heartbeat(ctx context.Context, version, revision string, serviceCount int) error {
 	body := Heartbeat{AgentID: c.agentID, Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH, ServiceCount: serviceCount, ConfigRevision: revision, SentAt: time.Now().UTC()}
-	return c.jsonRequest(ctx, http.MethodPost, c.agentPath("heartbeat"), body, nil, "")
+	return c.post(ctx, "heartbeat", body)
 }
 
 func (c *Client) Configuration(ctx context.Context, etag string) ([]byte, string, bool, error) {
-	var body json.RawMessage
-	responseETag := ""
-	err := c.jsonRequest(ctx, http.MethodGet, c.agentPath("configuration"), nil, &body, etag, func(resp *http.Response) { responseETag = resp.Header.Get("ETag") })
-	if err == errNotModified {
-		return nil, etag, false, nil
-	}
+	resp, err := c.request(ctx, http.MethodGet, "configuration", nil, etag)
 	if err != nil {
 		return nil, etag, false, err
 	}
-	return body, responseETag, true, nil
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && etag != "" {
+		return nil, etag, false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, etag, false, fmt.Errorf("configuration returned HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, config.MaxRemoteBytes+1))
+	if err != nil {
+		return nil, etag, false, err
+	}
+	if len(body) > config.MaxRemoteBytes || !json.Valid(body) {
+		return nil, etag, false, fmt.Errorf("invalid or oversized configuration response")
+	}
+	return body, resp.Header.Get("ETag"), true, nil
 }
 
-var errNotModified = fmt.Errorf("not modified")
-
-func (c *Client) jsonRequest(ctx context.Context, method, path string, input any, output any, etag string, hooks ...func(*http.Response)) error {
-	var body io.Reader
-	if input != nil {
-		b, err := json.Marshal(input)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+func (c *Client) post(ctx context.Context, action string, input any) error {
+	data, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}
+	resp, err := c.request(ctx, http.MethodPost, action, bytes.NewReader(data), "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%s returned HTTP %d", action, resp.StatusCode)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return nil
+}
+
+func (c *Client) request(ctx context.Context, method, action string, body io.Reader, etag string) (*http.Response, error) {
+	path := "/v1/agents/" + url.PathEscape(c.agentID) + "/" + action
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "canary-agent/"+runtime.GOOS)
-	if input != nil {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.token != "" {
@@ -115,29 +138,5 @@ func (c *Client) jsonRequest(ctx context.Context, method, path string, input any
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	for _, hook := range hooks {
-		hook(resp)
-	}
-	if resp.StatusCode == http.StatusNotModified {
-		return errNotModified
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("orchestrator returned %s: %s", resp.Status, strings.TrimSpace(string(message)))
-	}
-	if output != nil {
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(output); err != nil {
-			return fmt.Errorf("decode orchestrator response: %w", err)
-		}
-	}
-	return nil
-}
-
-func (c *Client) agentPath(action string) string {
-	return "/v1/agents/" + url.PathEscape(c.agentID) + "/" + action
+	return c.http.Do(req)
 }

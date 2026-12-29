@@ -2,13 +2,13 @@
 
 Canary is a Linux-first deception agent for detecting unexpected access to services that should never receive legitimate traffic. The agent is a single Go binary, runs standalone, and can connect to either an on-premises or cloud-hosted orchestrator.
 
-This repository currently contains the first agent vertical slice. It is suitable for development and controlled lab evaluation, not yet a production release.
+This repository contains the agent and its control-plane client for controlled lab evaluation. The dashboard, orchestrator server, offline notifications and signed updater are planned.
 
 ## Current capabilities
 
 - HTTP and HTTPS decoys with bounded request capture
 - FTP, SSH, MySQL, Microsoft SQL Server, SMB, and RDP protocol handshakes
-- JSON alerts written to a durable disk spool before delivery
+- Separate disk queues for managed event uploads and each HTTPS webhook
 - At-least-once batched alert delivery with event IDs for server-side deduplication
 - Authenticated HTTPS control-plane connection, optional private CA, and optional mTLS
 - Heartbeats and validated remote service configuration with last-known-good persistence
@@ -16,11 +16,11 @@ This repository currently contains the first agent vertical slice. It is suitabl
 - Filtered console, JSONL file, and durable HTTPS webhook alerts for standalone deployments
 - Graceful shutdown and a hardened systemd unit
 
-The non-HTTP decoys currently emulate enough of each protocol to be identified by common clients and scanners; they are not complete server implementations. Deeper state machines and protocol conformance tests are planned.
+The TCP decoys implement short greetings or negotiation responses. They do not provide accounts, file shares, interactive sessions or database access. HTTP and HTTPS also report connections that close before a request, including unsuccessful TLS handshakes.
 
 ## Build and run
 
-Go 1.22 or newer is required.
+Use a supported Go release (minimum language version 1.22). `make check` uses the race detector and needs a C compiler. `make build` produces a static binary with the Git revision in `-version` and in heartbeats.
 
 ```sh
 make check
@@ -34,13 +34,22 @@ Validate without starting listeners:
 ./bin/canary -config configs/canary.example.json -validate
 ```
 
-The example uses mostly unprivileged ports. Production ports below 1024 should use the included systemd capability rather than running the agent as root.
+The example binds all eight decoys to **loopback only**, with payload capture disabled. From another terminal, run `curl http://127.0.0.1:8080/check` and inspect `data/alerts.jsonl`. Set each `listen` address to the intended canary interface for network deployments.
+
+The [systemd unit](packaging/systemd/canary.service) expects a dedicated `canary` user/group, `/usr/local/bin/canary` and `/etc/canary/config.json`. Set `agent.data_dir` to `/var/lib/canary`. The unit creates that directory with mode `0700` and grants low-port binding capability. Protect configuration and key files from other users.
+
+### Upgrading from the initial agent
+
+- Drain the old managed and webhook queues first if possible. Legacy `events/`, `alert-webhooks/` and `configuration.remote.json` under `data_dir` lack destination information. They remain on disk for review and **are not automatically replayed or applied**. Managed agents start from the local bootstrap until the first successful poll.
+- New managed state is scoped by agent ID and orchestrator URL under `managed/`. Webhook queues are scoped by webhook ID and URL under `webhooks/`. Changing these values leaves the old queue in place. Use a dedicated data directory per agent.
+- Managed mode requires a bearer token or a client certificate/key pair. Remote configuration must include `services`; send `[]` to turn off all services. Local capture and connection settings are ceilings. See the [API contract](docs/control-plane-api.md).
+- Standalone mode writes to configured alert destinations only. Enable `alerts.file` for a local history. The agent no longer accumulates a second queue with no consumer.
 
 ## Configuration
 
-Configuration is strict JSON: unknown fields, duplicate IDs/listen addresses, unsupported protocols, malformed durations, and non-HTTPS orchestrator URLs are rejected. The local file is the bootstrap trust boundary. An orchestrator can remotely change services and capture limits, but cannot replace the agent identity, control-plane URL, credentials, trust roots, or local data directory.
+Configuration is strict JSON: unknown fields, duplicate IDs or active addresses, invalid numeric ports, unsupported protocols, malformed durations and non-HTTPS endpoints are rejected. `-validate` also checks configured local TLS files for enabled services and the orchestrator, without binding ports. The local file controls identity, credentials, trust roots, alert destinations and storage.
 
-Payload samples are base64 encoded and limited to 512 bytes by default (maximum 4096). Concurrent connections default to 256 across all decoys, and the durable spool defaults to 10,000 events to prevent unbounded growth during an outage. Set these limits according to local capacity, privacy, and retention policy. Authentication attempts may contain sensitive data.
+`capture_bytes: 0` disables body and TCP payload retention. Omitting the field keeps the original 512-byte default (maximum 4096). Samples are base64 encoded. HTTP paths exclude query strings; paths, hosts, user agents and addresses may still contain sensitive data. The default connection limit is 256 across decoys. Each delivery queue accepts 10,000 pending events by default; a full queue logs and drops new entries for that destination. Configure external retention for alert files and quarantined events.
 
 ### Standalone services
 
@@ -60,7 +69,7 @@ Leave `orchestrator.url` empty for standalone operation. Every service has an ex
 }
 ```
 
-Set `enabled` to `false` to prevent the listener from opening. Service definitions support custom addresses, banners, HTTPS certificates, and metadata labels. Standalone changes currently take effect after restarting the agent.
+Set `enabled` to `false` to prevent the listener from opening. All services support addresses and metadata labels. HTTP(S), SSH and FTP support text banners. HTTPS accepts a local certificate/key pair or generates an in-memory self-signed certificate. Restart the standalone agent after editing.
 
 ### Alert customization
 
@@ -98,7 +107,7 @@ Templates control the exact wording and content for each destination, including 
 
 Templates expose `.ID`, `.AgentID`, `.ServiceID`, `.Protocol`, `.OccurredAt`, `.RemoteAddr`, `.RemoteIP`, `.RemotePort`, `.LocalAddr`, `.Action`, `.Payload`, `.Metadata`, and user-defined `.Variables`. Helpers include `json`, `quote`, `upper`, `lower`, `join`, and `default`, along with standard template operations such as `printf`, `if`, `with`, and `index`.
 
-Invalid syntax and unknown variables are rejected by `-validate`. Templates cannot execute commands or access files or environment variables. Webhook events remain in per-destination disk queues until the endpoint returns a successful `2xx` response.
+`-validate` parses templates and renders a sample event. Conditional branches can still fail for real events. Templates have no command, file or environment helpers. Webhook delivery requires a direct `2xx` acknowledgment. See the [standalone guide](docs/standalone-configuration.md) for retry and quarantine behavior.
 
 See [standalone configuration](docs/standalone-configuration.md), [the architecture](docs/architecture.md), [control-plane API](docs/control-plane-api.md), and [security policy](SECURITY.md).
 

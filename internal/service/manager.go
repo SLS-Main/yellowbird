@@ -2,8 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"sync"
 
@@ -14,69 +15,118 @@ import (
 type Sink func(events.Event)
 
 type runner interface {
-	Start() error
+	start(net.Listener)
 	Stop(context.Context) error
-}
-
-type Manager struct {
-	logger       *slog.Logger
-	sink         Sink
-	agentID      string
-	captureBytes int
-	connections  chan struct{}
-	mu           sync.Mutex
-	runners      []runner
-}
-
-func NewManagerWithLimit(agentID string, captureBytes, maxConnections int, logger *slog.Logger, sink Sink) *Manager {
-	return &Manager{agentID: agentID, captureBytes: captureBytes, connections: make(chan struct{}, maxConnections), logger: logger, sink: sink}
-}
-
-func (m *Manager) Start(services []config.ServiceConfig) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	started := make([]runner, 0, len(services))
-	for _, cfg := range services {
-		base := listenerBase{config: cfg, agentID: m.agentID, captureBytes: m.captureBytes, connections: m.connections, logger: m.logger, sink: m.sink}
-		var r runner
-		if cfg.Type == "http" || cfg.Type == "https" {
-			r = newHTTP(base)
-		} else {
-			r = newTCP(base)
-		}
-		if err := r.Start(); err != nil {
-			for _, active := range started {
-				_ = active.Stop(context.Background())
-			}
-			return fmt.Errorf("start service %q: %w", cfg.ID, err)
-		}
-		started = append(started, r)
-		m.logger.Info("service listening", "id", cfg.ID, "type", cfg.Type, "address", cfg.Listen)
-	}
-	m.runners = started
-	return nil
-}
-
-func (m *Manager) Stop(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var first error
-	for _, r := range m.runners {
-		if err := r.Stop(ctx); err != nil && first == nil {
-			first = err
-		}
-	}
-	m.runners = nil
-	return first
 }
 
 type listenerBase struct {
 	config       config.ServiceConfig
 	agentID      string
 	captureBytes int
-	logger       *slog.Logger
 	sink         Sink
-	connections  chan struct{}
+	fail         func(error)
+}
+
+type binding struct {
+	raw      *net.TCPListener
+	listener net.Listener
+	runner   runner
+}
+
+// A Manager owns one generation of sockets. The agent serializes Prepare,
+// Start and Stop; only the protocol handlers run concurrently.
+type Manager struct {
+	bindings map[string]binding
+}
+
+// Prepare reserves every socket and loads all TLS material before starting
+// any handler. A rejected update leaves the previous generation untouched.
+func Prepare(ctx context.Context, cfg config.Config, previous *Manager, sink Sink, fail func(error)) (*Manager, error) {
+	m := &Manager{bindings: make(map[string]binding)}
+	slots := make(chan struct{}, cfg.Agent.MaxConnections)
+	for _, s := range cfg.ActiveServices() {
+		base := listenerBase{s, cfg.Agent.ID, cfg.Agent.CaptureBytes, sink, fail}
+		b, err := prepareBinding(ctx, base, previous, slots)
+		if err != nil {
+			m.Discard()
+			return nil, fmt.Errorf("prepare service %q: %w", s.ID, err)
+		}
+		m.bindings[s.Listen] = b
+	}
+	return m, nil
+}
+
+func prepareBinding(ctx context.Context, base listenerBase, previous *Manager, slots chan struct{}) (binding, error) {
+	s := base.config
+	raw, err := reserve(ctx, s.Listen, previous)
+	if err != nil {
+		return binding{}, err
+	}
+	b := binding{raw: raw, listener: limitedListener{raw, slots}}
+	switch s.Type {
+	case "http", "https":
+		if s.Type == "https" {
+			cert, err := certificate(s.Certificate, s.PrivateKey)
+			if err != nil {
+				raw.Close()
+				return binding{}, fmt.Errorf("load TLS certificate: %w", err)
+			}
+			b.listener = tls.NewListener(b.listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+		}
+		b.runner = &httpListener{listenerBase: base}
+	default:
+		b.runner = newTCP(base)
+	}
+	return b, nil
+}
+
+func reserve(ctx context.Context, addr string, previous *Manager) (*net.TCPListener, error) {
+	if previous != nil {
+		if old, ok := previous.bindings[addr]; ok {
+			// Independent descriptor for the same listening socket. Closing
+			// either generation cannot release the port under the other.
+			f, err := old.raw.File()
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			ln, err := net.FileListener(f)
+			if err != nil {
+				return nil, err
+			}
+			return ln.(*net.TCPListener), nil
+		}
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return ln.(*net.TCPListener), nil
+}
+
+// Discard releases a prepared generation that has never been started.
+func (m *Manager) Discard() {
+	for _, b := range m.bindings {
+		_ = b.raw.Close()
+	}
+}
+
+func (m *Manager) Start() {
+	for _, b := range m.bindings {
+		b.runner.start(b.listener)
+	}
+}
+
+func (m *Manager) Stop(ctx context.Context) error {
+	results := make(chan error, len(m.bindings))
+	for _, b := range m.bindings {
+		go func() { results <- b.runner.Stop(ctx) }()
+	}
+	var err error
+	for range m.bindings {
+		err = errors.Join(err, <-results)
+	}
+	return err
 }
 
 type limitedListener struct {

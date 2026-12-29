@@ -2,19 +2,20 @@ package service
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
-	"os"
+	"sync"
 	"time"
 
 	"github.com/open-canary-platform/canary/internal/events"
@@ -22,40 +23,42 @@ import (
 
 type httpListener struct {
 	listenerBase
-	server   *http.Server
-	listener net.Listener
+	server  *http.Server
+	done    chan struct{}
+	pending sync.Map // net.Conn -> accept time until the first request
+	clients sync.WaitGroup
 }
 
-func newHTTP(base listenerBase) *httpListener { return &httpListener{listenerBase: base} }
+type connKey struct{}
 
-func (h *httpListener) Start() error {
-	ln, err := net.Listen("tcp", h.config.Listen)
-	if err != nil {
-		return err
-	}
-	ln = limitedListener{Listener: ln, slots: h.connections}
-	if h.config.Type == "https" {
-		certPath, keyPath := h.config.Certificate, h.config.PrivateKey
-		temporary := certPath == ""
-		if temporary {
-			certPath, keyPath, err = temporaryCertificate()
-			if err != nil {
-				ln.Close()
-				return err
-			}
-			defer os.Remove(certPath)
-			defer os.Remove(keyPath)
+// A failed TLS handshake, an invalid request, and a connect-only probe all
+// bypass ServeHTTP. Record one connection event if no request was handled.
+func (h *httpListener) connectionState(conn net.Conn, state http.ConnState) {
+	switch state {
+	case http.StateNew:
+		h.clients.Add(1)
+		h.pending.Store(conn, time.Now().UTC())
+	case http.StateClosed, http.StateHijacked:
+		defer h.clients.Done()
+		if at, ok := h.pending.LoadAndDelete(conn); ok {
+			h.sink(events.Event{
+				AgentID: h.agentID, ServiceID: h.config.ID, Service: h.config.Type,
+				OccurredAt: at.(time.Time), RemoteAddr: conn.RemoteAddr().String(),
+				LocalAddr: conn.LocalAddr().String(), Action: "connection",
+				Metadata: cloneMap(h.config.Metadata),
+			})
 		}
-		certificate, loadErr := tls.LoadX509KeyPair(certPath, keyPath)
-		if loadErr != nil {
-			ln.Close()
-			return fmt.Errorf("load TLS certificate: %w", loadErr)
-		}
-		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12})
 	}
-	h.listener = ln
+}
+
+func (h *httpListener) start(ln net.Listener) {
+	h.done = make(chan struct{})
 	h.server = &http.Server{
-		Handler:           h,
+		Handler: h,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, connKey{}, conn)
+		},
+		ConnState:         h.connectionState,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -63,22 +66,32 @@ func (h *httpListener) Start() error {
 		MaxHeaderBytes:    16 << 10,
 	}
 	go func() {
-		serveErr := h.server.Serve(ln)
-		if serveErr != nil && serveErr != http.ErrServerClosed {
-			h.logger.Error("http listener stopped", "id", h.config.ID, "error", serveErr)
+		defer close(h.done)
+		if err := h.server.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			h.fail(fmt.Errorf("HTTP listener %s: %w", h.config.ID, err))
 		}
 	}()
-	return nil
 }
 
 func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.pending.Delete(r.Context().Value(connKey{}))
+	at := time.Now().UTC()
 	body, _ := io.ReadAll(io.LimitReader(r.Body, int64(h.captureBytes)))
 	metadata := cloneMap(h.config.Metadata)
 	metadata["method"] = r.Method
 	metadata["host"] = r.Host
-	metadata["path"] = r.URL.RequestURI()
+	// Query parameters frequently contain credentials and tokens.
+	metadata["path"] = r.URL.EscapedPath()
 	metadata["user_agent"] = r.UserAgent()
-	h.sink(events.Event{AgentID: h.agentID, ServiceID: h.config.ID, Service: h.config.Type, OccurredAt: time.Now().UTC(), RemoteAddr: r.RemoteAddr, LocalAddr: h.config.Listen, Action: "http_request", Payload: base64.StdEncoding.EncodeToString(body), Metadata: metadata})
+	local := h.config.Listen
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		local = addr.String()
+	}
+	h.sink(events.Event{
+		AgentID: h.agentID, ServiceID: h.config.ID, Service: h.config.Type,
+		OccurredAt: at, RemoteAddr: r.RemoteAddr, LocalAddr: local, Action: "http_request",
+		Payload: base64.StdEncoding.EncodeToString(body), Metadata: metadata,
+	})
 	banner := h.config.Banner
 	if banner == "" {
 		banner = "nginx"
@@ -89,60 +102,47 @@ func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "<!doctype html><html><head><title>Welcome</title></head><body><h1>It works!</h1></body></html>\n")
 }
 
-func (h *httpListener) Stop(ctx context.Context) error { return h.server.Shutdown(ctx) }
-
-func temporaryCertificate() (string, string, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+func (h *httpListener) Stop(ctx context.Context) error {
+	err := h.server.Shutdown(ctx)
 	if err != nil {
-		return "", "", err
+		_ = h.server.Close()
+	}
+	<-h.done
+	// Serve has returned: no more StateNew callbacks can add clients.
+	done := make(chan struct{})
+	go func() { h.clients.Wait(); close(done) }()
+	select {
+	case <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func certificate(certPath, keyPath string) (tls.Certificate, error) {
+	if certPath != "" {
+		return tls.LoadX509KeyPair(certPath, keyPath)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return "", "", err
+		return tls.Certificate{}, err
 	}
-	tmpl := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "localhost"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(30 * 24 * time.Hour), KeyUsage: x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: []string{"localhost"}}
+	now := time.Now()
+	tmpl := x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: "localhost"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},
+	}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
 	if err != nil {
-		return "", "", err
+		return tls.Certificate{}, err
 	}
-	certFile, err := os.CreateTemp("", "canary-cert-*.pem")
-	if err != nil {
-		return "", "", err
-	}
-	keyFile, err := os.CreateTemp("", "canary-key-*.pem")
-	if err != nil {
-		certFile.Close()
-		os.Remove(certFile.Name())
-		return "", "", err
-	}
-	cleanup := func(e error) (string, string, error) {
-		certFile.Close()
-		keyFile.Close()
-		os.Remove(certFile.Name())
-		os.Remove(keyFile.Name())
-		return "", "", e
-	}
-	if err := pem.Encode(certFile, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
-		return cleanup(err)
-	}
-	if err := pem.Encode(keyFile, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}); err != nil {
-		return cleanup(err)
-	}
-	if err := certFile.Chmod(0o600); err != nil {
-		return cleanup(err)
-	}
-	if err := keyFile.Chmod(0o600); err != nil {
-		return cleanup(err)
-	}
-	if err := certFile.Close(); err != nil {
-		return cleanup(err)
-	}
-	if err := keyFile.Close(); err != nil {
-		os.Remove(certFile.Name())
-		os.Remove(keyFile.Name())
-		return "", "", err
-	}
-	return certFile.Name(), keyFile.Name(), nil
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
 }
 
 func cloneMap(source map[string]string) map[string]string {

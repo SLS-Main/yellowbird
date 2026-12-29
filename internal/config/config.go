@@ -1,22 +1,28 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-canary-platform/canary/internal/alerttemplate"
 )
 
-const CurrentVersion = 1
+const (
+	CurrentVersion = 1
+	MaxRemoteBytes = 1 << 20
+)
 
 var supportedServices = map[string]bool{
 	"http": true, "https": true, "mysql": true, "mssql": true,
@@ -131,8 +137,9 @@ func Load(path string) (Config, error) {
 }
 
 func Parse(b []byte) (Config, error) {
-	var c Config
-	dec := json.NewDecoder(strings.NewReader(string(b)))
+	// Default before decoding: an explicit zero disables payload retention.
+	c := Config{Agent: AgentConfig{CaptureBytes: 512, MaxConnections: 256, MaxSpoolEvents: 10000}}
+	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
 		return c, fmt.Errorf("decode config: %w", err)
@@ -147,8 +154,11 @@ func Parse(b []byte) (Config, error) {
 }
 
 func ParseRemote(b []byte, base Config) (Config, string, error) {
+	if len(b) > MaxRemoteBytes {
+		return base, "", errors.New("remote configuration exceeds 1 MiB")
+	}
 	var remote RemoteConfig
-	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&remote); err != nil {
 		return base, "", fmt.Errorf("decode remote config: %w", err)
@@ -162,17 +172,33 @@ func ParseRemote(b []byte, base Config) (Config, string, error) {
 	if strings.TrimSpace(remote.Revision) == "" {
 		return base, "", errors.New("remote config revision is required")
 	}
-	base.Services = remote.Services
+	if remote.Services == nil {
+		return base, "", errors.New("remote services array is required (use [] to disable all)")
+	}
+	for _, s := range remote.Services {
+		if s.Certificate != "" || s.PrivateKey != "" {
+			return base, "", errors.New("remote services cannot specify local certificate or key paths")
+		}
+	}
+	// Always use the local bootstrap as the baseline, even after a restart.
+	next := base
+	next.Services = remote.Services
 	if remote.CaptureBytes != nil {
-		base.Agent.CaptureBytes = *remote.CaptureBytes
+		if *remote.CaptureBytes > base.Agent.CaptureBytes {
+			return base, "", errors.New("remote capture_bytes exceeds the local limit")
+		}
+		next.Agent.CaptureBytes = *remote.CaptureBytes
 	}
 	if remote.MaxConnections != nil {
-		base.Agent.MaxConnections = *remote.MaxConnections
+		if *remote.MaxConnections > base.Agent.MaxConnections {
+			return base, "", errors.New("remote max_connections exceeds the local limit")
+		}
+		next.Agent.MaxConnections = *remote.MaxConnections
 	}
-	if err := base.setDefaultsAndValidate(); err != nil {
+	if err := next.setDefaultsAndValidate(); err != nil {
 		return base, "", err
 	}
-	return base, remote.Revision, nil
+	return next, remote.Revision, nil
 }
 
 func requireEOF(dec *json.Decoder) error {
@@ -199,20 +225,11 @@ func (c *Config) setDefaultsAndValidate() error {
 	if c.Agent.DataDir == "" {
 		c.Agent.DataDir = "/var/lib/canary"
 	}
-	if c.Agent.CaptureBytes == 0 {
-		c.Agent.CaptureBytes = 512
-	}
 	if c.Agent.CaptureBytes < 0 || c.Agent.CaptureBytes > 4096 {
 		return errors.New("agent.capture_bytes must be between 0 and 4096")
 	}
-	if c.Agent.MaxConnections == 0 {
-		c.Agent.MaxConnections = 256
-	}
 	if c.Agent.MaxConnections < 1 || c.Agent.MaxConnections > 10000 {
 		return errors.New("agent.max_connections must be between 1 and 10000")
-	}
-	if c.Agent.MaxSpoolEvents == 0 {
-		c.Agent.MaxSpoolEvents = 10000
 	}
 	if c.Agent.MaxSpoolEvents < 1 || c.Agent.MaxSpoolEvents > 1000000 {
 		return errors.New("agent.max_spool_events must be between 1 and 1000000")
@@ -230,8 +247,16 @@ func (c *Config) setDefaultsAndValidate() error {
 	if err != nil {
 		return err
 	}
-	if c.Orchestrator.URL != "" && !strings.HasPrefix(c.Orchestrator.URL, "https://") {
-		return errors.New("orchestrator.url must use https")
+	if c.Orchestrator.URL != "" {
+		if !validEndpoint(c.Orchestrator.URL, false) {
+			return errors.New("orchestrator.url must be an HTTPS base URL without credentials, query or fragment")
+		}
+		if c.Orchestrator.ClientCertificate == "" && strings.TrimSpace(c.Orchestrator.Token) == "" {
+			return errors.New("orchestrator requires a token or client certificate")
+		}
+		if c.Agent.ID == "." || c.Agent.ID == ".." || strings.ContainsAny(c.Agent.ID, `/\`) {
+			return errors.New("agent.id must be a single URL path segment")
+		}
 	}
 	if (c.Orchestrator.ClientCertificate == "") != (c.Orchestrator.ClientKey == "") {
 		return errors.New("orchestrator client_certificate and client_key must be configured together")
@@ -251,8 +276,26 @@ func (c *Config) setDefaultsAndValidate() error {
 		if !supportedServices[s.Type] {
 			return fmt.Errorf("service %q has unsupported type %q", s.ID, s.Type)
 		}
-		if _, _, err := net.SplitHostPort(s.Listen); err != nil {
+		if s.Banner != "" {
+			switch s.Type {
+			case "ssh", "ftp":
+				if strings.ContainsAny(strings.TrimSuffix(s.Banner, "\r\n"), "\r\n\x00") {
+					return fmt.Errorf("service %q banner must be one line", s.ID)
+				}
+			case "http", "https":
+				if strings.ContainsAny(s.Banner, "\r\n\x00") {
+					return fmt.Errorf("service %q has an invalid Server header", s.ID)
+				}
+			default:
+				return fmt.Errorf("service %q does not support text banners", s.ID)
+			}
+		}
+		_, port, err := net.SplitHostPort(s.Listen)
+		if err != nil {
 			return fmt.Errorf("service %q listen: %w", s.ID, err)
+		}
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return fmt.Errorf("service %q requires a numeric port between 1 and 65535", s.ID)
 		}
 		if s.IsEnabled() && addresses[s.Listen] {
 			return fmt.Errorf("duplicate listen address %q", s.Listen)
@@ -263,6 +306,13 @@ func (c *Config) setDefaultsAndValidate() error {
 		if (s.Certificate == "") != (s.PrivateKey == "") {
 			return fmt.Errorf("service %q certificate and private_key must be configured together", s.ID)
 		}
+		if s.Certificate != "" && s.Type != "https" {
+			return fmt.Errorf("service %q certificates require https", s.ID)
+		}
+	}
+	if c.Orchestrator.URL != "" {
+		// Local routes may refer to services provisioned by a later revision.
+		ids = nil
 	}
 	if err := c.validateAlerts(ids); err != nil {
 		return err
@@ -271,6 +321,20 @@ func (c *Config) setDefaultsAndValidate() error {
 }
 
 var safeAlertID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+func validEndpoint(raw string, allowQuery bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	}
+	return allowQuery || (u.RawQuery == "" && !u.ForceQuery)
+}
 
 func (c *Config) validateAlerts(serviceIDs map[string]bool) error {
 	if _, err := alerttemplate.Compile("alerts.console", c.Alerts.Console.Template, alerttemplate.DefaultConsole); err != nil {
@@ -294,16 +358,21 @@ func (c *Config) validateAlerts(serviceIDs map[string]bool) error {
 			return fmt.Errorf("duplicate webhook id %q", webhook.ID)
 		}
 		webhookIDs[webhook.ID] = true
-		if webhook.IsEnabled() {
-			parsed, err := url.Parse(webhook.URL)
-			if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-				return fmt.Errorf("webhook %q URL must use https", webhook.ID)
+		if webhook.IsEnabled() && !validEndpoint(webhook.URL, true) {
+			return fmt.Errorf("webhook %q requires an HTTPS URL without embedded credentials or fragment", webhook.ID)
+		}
+		if webhook.ContentType != "" {
+			if _, _, err := mime.ParseMediaType(webhook.ContentType); err != nil || strings.ContainsAny(webhook.ContentType, "\r\n") {
+				return fmt.Errorf("webhook %q has an invalid content_type", webhook.ID)
 			}
 		}
 		if _, err := alerttemplate.Compile("webhook "+webhook.ID+" body", webhook.BodyTemplate, alerttemplate.DefaultJSON); err != nil {
 			return err
 		}
 		for header, source := range webhook.Headers {
+			if !headerName.MatchString(header) || strings.ContainsAny(source, "\r\n\x00") {
+				return fmt.Errorf("webhook %q has an invalid header", webhook.ID)
+			}
 			if _, err := alerttemplate.Compile("webhook "+webhook.ID+" header "+header, source, source); err != nil {
 				return err
 			}
@@ -317,7 +386,7 @@ func (c *Config) validateAlerts(serviceIDs map[string]bool) error {
 
 func validateFilter(field string, filter AlertFilter, serviceIDs map[string]bool) error {
 	for _, id := range filter.Services {
-		if !serviceIDs[id] {
+		if id == "" || (serviceIDs != nil && !serviceIDs[id]) {
 			return fmt.Errorf("%s references unknown service %q", field, id)
 		}
 	}
@@ -341,10 +410,5 @@ func duration(value string, fallback time.Duration, field string) (time.Duration
 }
 
 func (c Config) Prepare() error {
-	for _, path := range []string{c.Agent.DataDir, filepath.Join(c.Agent.DataDir, "events")} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", path, err)
-		}
-	}
-	return nil
+	return os.MkdirAll(c.Agent.DataDir, 0o700)
 }

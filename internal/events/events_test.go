@@ -2,8 +2,46 @@ package events
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestQueueRecovery(t *testing.T) {
+	dir := t.TempDir()
+	queue := filepath.Join(dir, "events")
+	if err := os.Mkdir(queue, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, filename := range []string{".partial.json", "0000.json"} {
+		if err := os.WriteFile(filepath.Join(queue, filename), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewSpool(dir, 2)
+	if err := s.Put(Event{ID: "valid"}); err != nil {
+		t.Fatal(err)
+	}
+	s = NewSpool(dir, 2)
+	items, err := s.List(1)
+	if err != nil || len(items) != 1 || items[0].Event.ID != "valid" {
+		t.Fatalf("valid event blocked after restart: %v %v", items, err)
+	}
+	if _, err := os.Stat(filepath.Join(queue, "0000.json.corrupt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Event{ID: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Event{}); err == nil {
+		t.Fatal("expected full queue")
+	}
+	if err := s.Remove(items); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Event{ID: "last"}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestSpoolRoundTrip(t *testing.T) {
 	dir := t.TempDir()

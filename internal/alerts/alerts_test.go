@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/open-canary-platform/canary/internal/config"
 	"github.com/open-canary-platform/canary/internal/events"
@@ -73,11 +75,85 @@ func TestWebhookIsQueuedAndAcknowledged(t *testing.T) {
 		t.Fatalf("event was not queued: %#v, %v", pending, err)
 	}
 	manager.webhooks[0].flush(context.Background())
-	if event := <-received; event.ServiceID != "shell" {
-		t.Fatalf("unexpected webhook event: %#v", event)
+	select {
+	case event := <-received:
+		if event.ServiceID != "shell" {
+			t.Fatalf("unexpected webhook event: %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing webhook")
 	}
 	pending, err = manager.webhooks[0].spool.List(10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("acknowledged event remains queued: %#v, %v", pending, err)
+	}
+}
+
+func TestWebhookRetryAndDestinationIsolation(t *testing.T) {
+	var status atomic.Int32
+	status.Store(http.StatusTemporaryRedirect)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/original" {
+			t.Error("webhook followed redirect")
+			return
+		}
+		w.Header().Set("Location", "/other")
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	open := func(path string) *webhook {
+		t.Helper()
+		m, err := New(config.AlertsConfig{Webhooks: []config.WebhookAlertConfig{{ID: "soc", URL: server.URL + path}}}, dir, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		w := m.webhooks[0]
+		w.client.Transport = server.Client().Transport
+		return w
+	}
+	w := open("/original")
+	if err := w.spool.Put(events.Event{ID: "retry"}); err != nil {
+		t.Fatal(err)
+	}
+	w.flush(context.Background())
+	other := open("/other")
+	if got, err := other.spool.List(10); err != nil || len(got) != 0 {
+		t.Fatal("inherited a different destination's alerts")
+	}
+	restarted := open("/original")
+	if got, err := restarted.spool.List(10); err != nil || len(got) != 1 {
+		t.Fatal("redirect acknowledged an event")
+	}
+	status.Store(http.StatusNoContent)
+	restarted.flush(context.Background())
+	if got, err := restarted.spool.List(10); err != nil || len(got) != 0 {
+		t.Fatal("retry failed")
+	}
+}
+
+func TestUnrenderableWebhookDoesNotBlockNextEvent(t *testing.T) {
+	var sent atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	cfg := config.AlertsConfig{Webhooks: []config.WebhookAlertConfig{{
+		ID: "test", URL: server.URL, Headers: map[string]string{"X-Label": `{{ index .Metadata "label" }}`},
+	}}}
+	manager, err := New(cfg, t.TempDir(), 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	w := manager.webhooks[0]
+	w.client.Transport = server.Client().Transport
+	manager.Notify(events.Event{Metadata: map[string]string{"label": "bad\nvalue"}})
+	manager.Notify(events.Event{Metadata: map[string]string{"label": "good"}})
+	w.flush(context.Background())
+	if left, err := w.spool.List(2); err != nil || len(left) != 0 || sent.Load() != 1 {
+		t.Fatalf("sent %d remaining %d error %v", sent.Load(), len(left), err)
 	}
 }

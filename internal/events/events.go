@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/open-canary-platform/canary/internal/storage"
 )
 
 type Event struct {
@@ -29,42 +31,56 @@ type Event struct {
 type Spool struct {
 	dir      string
 	maxItems int
+	count    int
 	mu       sync.Mutex
 }
 
 func NewSpool(dir string, maxItems int) *Spool {
-	return &Spool{dir: filepath.Join(dir, "events"), maxItems: maxItems}
+	return &Spool{dir: filepath.Join(dir, "events"), maxItems: maxItems, count: -1}
+}
+
+// One agent owns a queue directory. Reconcile the cached count on startup
+// and during delivery, instead of sorting the whole backlog on every write.
+func (s *Spool) scan() ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, fmt.Errorf("inspect event spool: %w", err)
+	}
+	pending := entries[:0]
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && !strings.HasPrefix(entry.Name(), ".") && strings.HasSuffix(entry.Name(), ".json") {
+			pending = append(pending, entry)
+		}
+	}
+	s.count = len(pending)
+	return pending, nil
 }
 
 func (s *Spool) Put(event Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return fmt.Errorf("inspect event spool: %w", err)
-	}
-	count := 0
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
-			count++
+	if s.count < 0 {
+		if _, err := s.scan(); err != nil {
+			return err
 		}
 	}
-	if count >= s.maxItems {
+	if s.count >= s.maxItems {
 		return fmt.Errorf("event spool limit of %d reached", s.maxItems)
 	}
 	Normalize(&event)
+	if strings.ContainsAny(event.ID, `/\`) {
+		return fmt.Errorf("invalid event ID")
+	}
 	b, err := json.Marshal(event)
 	if err != nil {
 		return err
 	}
 	name := fmt.Sprintf("%020d-%s.json", event.OccurredAt.UnixNano(), event.ID)
-	tmp := filepath.Join(s.dir, "."+name)
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return fmt.Errorf("write event: %w", err)
-	}
-	if err := os.Rename(tmp, filepath.Join(s.dir, name)); err != nil {
+	if err := storage.Write(filepath.Join(s.dir, name), b); err != nil {
+		s.count = -1
 		return fmt.Errorf("commit event: %w", err)
 	}
+	s.count++
 	return nil
 }
 
@@ -85,25 +101,30 @@ type Pending struct {
 func (s *Spool) List(limit int) ([]Pending, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entries, err := os.ReadDir(s.dir)
+	if limit <= 0 {
+		return nil, nil
+	}
+	entries, err := s.scan()
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	result := make([]Pending, 0, limit)
+	result := make([]Pending, 0, min(limit, len(entries)))
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
+		path := filepath.Join(s.dir, entry.Name())
+		b, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
 		var event Event
-		if err := json.Unmarshal(b, &event); err != nil {
-			return nil, fmt.Errorf("decode queued event %s: %w", entry.Name(), err)
+		if err := json.Unmarshal(b, &event); err != nil || event.ID == "" {
+			if err := os.Rename(path, path+".corrupt"); err != nil {
+				return nil, fmt.Errorf("quarantine corrupt event: %w", err)
+			}
+			s.count--
+			slog.Error("quarantined invalid queued event", "path", path+".corrupt")
+			continue
 		}
-		result = append(result, Pending{Path: filepath.Join(s.dir, entry.Name()), Event: event})
+		result = append(result, Pending{Path: path, Event: event})
 		if len(result) == limit {
 			break
 		}
@@ -115,9 +136,34 @@ func (s *Spool) Remove(items []Pending) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, item := range items {
-		if err := os.Remove(item.Path); err != nil && !os.IsNotExist(err) {
-			return err
+		if filepath.Dir(item.Path) != s.dir || !strings.HasSuffix(item.Path, ".json") {
+			return fmt.Errorf("invalid queue path")
 		}
+		if err := os.Remove(item.Path); err != nil {
+			s.count = -1
+			if !os.IsNotExist(err) {
+				return err
+			}
+		} else if s.count > 0 {
+			s.count--
+		}
+	}
+	return nil
+}
+
+// Quarantine retains an undeliverable event for operator inspection while
+// allowing later events to proceed. Transport failures must stay retryable.
+func (s *Spool) Quarantine(item Pending) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if filepath.Dir(item.Path) != s.dir || !strings.HasSuffix(item.Path, ".json") {
+		return fmt.Errorf("invalid queue path")
+	}
+	if err := os.Rename(item.Path, item.Path+".rejected"); err != nil {
+		return err
+	}
+	if s.count > 0 {
+		s.count--
 	}
 	return nil
 }
