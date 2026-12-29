@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	DefaultConsole = `{{ upper .Protocol }} {{ .ActionLabel }}{{ if eq .Action "http_request" }} {{ index .Metadata "method" }} {{ index .Metadata "status" }}{{ end }}{{ with .DecoyPath }} {{ . }}{{ end }}{{ with .FileSize }} ({{ . }} bytes){{ end }} from {{ .RemoteAddr }} on {{ .ServiceID }}{{ with .Hostname }} ({{ . }}){{ end }}{{ with .Share }} share={{ . }}{{ end }}`
+	DefaultConsole = `{{ upper .Protocol }} {{ .ActionLabel }}{{ if eq .Action "http_request" }} {{ index .Metadata "method" }} {{ index .Metadata "status" }}{{ end }}{{ with .DecoyPath }} {{ . }}{{ end }}{{ with .FileSize }} ({{ . }} bytes){{ end }} from {{ .RemoteAddr }} on {{ .ServiceID }}{{ with .Hostname }} ({{ . }}){{ end }}{{ with .Share }} share={{ . }}{{ end }}{{ if eq .Action "port_scan" }} destination={{ .LocalAddr }} ports={{ index .Metadata "scan_ports" }} services={{ index .Metadata "scan_services" }} duration={{ index .Metadata "scan_duration_ms" }}ms{{ end }}`
 	DefaultJSON    = `{{ json . }}`
 	maxTemplate    = 64 << 10
 	maxRendered    = 1 << 20

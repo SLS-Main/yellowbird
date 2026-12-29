@@ -14,8 +14,10 @@ UMask=0077
 ExecStart=/usr/local/bin/canary -config /etc/canary/config.json
 Restart=on-failure
 RestartSec=5s
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# NET_RAW permits the passive Linux SYN monitor. Remove it from both lines
+# for accepted-connection correlation only.
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

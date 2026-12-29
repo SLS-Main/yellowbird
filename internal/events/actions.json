@@ -1,4 +1,6 @@
 {
+  "port_scan": {"label":"port scan detected","protocols":["tcp"]},
+  "syn_probe": {"label":"unconfirmed SYN probe","protocols":["http","https","ssh","ftp","smb","mysql","mssql","rdp"]},
   "connection": {"label":"connection","protocols":["http","https","ssh","ftp","smb","mysql","mssql","rdp"]},
   "http_request": {"label":"request","protocols":["http","https"]},
   "guest_login": {"label":"guest login","protocols":["ftp","smb"]},

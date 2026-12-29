@@ -11,6 +11,8 @@ import {
   type Alert,
   type Canary,
   type Draft,
+  type Protocol,
+  type Scan,
 } from './model.ts'
 
 export interface Env {
@@ -23,8 +25,9 @@ export interface Env {
   ACCESS_ISSUER: string
   ACCESS_AUD: string
 }
-const fields = `id,name,hostname,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services`
+const fields = `id,name,hostname,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services,scan_coverage`
 type Row = Omit<Canary, 'services'> & { services: string }
+type AlertRow = Omit<Alert, 'scan'> & { scan: string | null }
 const unpack = (r: Row): Canary => ({ ...r, services: JSON.parse(r.services) })
 const json = Response.json.bind(Response)
 
@@ -68,7 +71,10 @@ export async function admin(req: Request, env: Env, email: string, local = false
       local,
       now,
       canaries: (fleet.results as Row[]).map(unpack),
-      alerts: alerts.results,
+      alerts: (alerts.results as AlertRow[]).map((a) => ({
+        ...a,
+        scan: a.scan ? JSON.parse(a.scan) : null,
+      })),
       open: (open.results[0] as { n: number }).n,
       activity: activity.results,
     })
@@ -210,7 +216,7 @@ export async function agents(req: Request, env: Env) {
     )
     await db
       .prepare(
-        `UPDATE canaries SET last_seen=?,offline_since=NULL,version=?,architecture=?,applied_revision=?,running_services=? WHERE id=?`,
+        `UPDATE canaries SET last_seen=?,offline_since=NULL,version=?,architecture=?,applied_revision=?,running_services=?,scan_coverage=? WHERE id=?`,
       )
       .bind(
         now,
@@ -218,6 +224,7 @@ export async function agents(req: Request, env: Env) {
         text(h.architecture, 32, 'architecture'),
         text(h.config_revision ?? '', 64, 'revision'),
         h.service_count,
+        ['syn', 'syn4', 'syn6', 'connect'].includes(h.scan_coverage) ? h.scan_coverage : null,
         id,
       )
       .run()
@@ -234,7 +241,7 @@ export async function agents(req: Request, env: Env) {
           typeof e.id === 'string' &&
           /^[\w-]{1,80}$/.test(e.id) &&
           typeof e.service === 'string' &&
-          Object.hasOwn(protocols, e.service) &&
+          (Object.hasOwn(protocols, e.service) || e.service === 'tcp') &&
           actionDefinition(e.action)?.protocols.includes(e.service) &&
           Number.isFinite(at),
         'Invalid event',
@@ -244,7 +251,9 @@ export async function agents(req: Request, env: Env) {
         id: e.id,
         protocol: e.service,
         action: e.action,
-        ...alertContext(canary, e.service, e.action, e.metadata),
+        ...(e.action === 'port_scan'
+          ? { scan: scanContext(e.metadata) }
+          : alertContext(canary, e.service, e.action, e.metadata)),
         source: text(e.remote_addr, 128, 'source'),
         destination: text(e.local_addr, 128, 'destination'),
         occurred_at: at,
@@ -258,6 +267,47 @@ export async function agents(req: Request, env: Env) {
     return new Response(null, { status: 202 })
   }
   return new Response(null, { status: 405 })
+}
+
+// Validate the snapshot reported at detection time. A queued scan may span
+// services that have since been removed or moved to different ports.
+export function scanContext(meta?: Record<string, unknown>): Scan {
+  const {
+    scan_ports: ports,
+    scan_services: services,
+    scan_duration_ms: duration,
+    scan_connected: connected,
+  } = meta ?? {}
+  requireValue(
+    typeof ports === 'string' &&
+      ports.length <= 383 &&
+      typeof services === 'string' &&
+      services.length <= 383 &&
+      typeof duration === 'string' &&
+      /^\d{1,5}$/.test(duration) &&
+      Number(duration) <= 10000 &&
+      typeof connected === 'string' &&
+      /^\d{1,2}$/.test(connected),
+    'Invalid scan summary',
+  )
+  const names = services.split(',')
+  const numbers = ports.split(',')
+  requireValue(
+    numbers.length >= 2 &&
+      numbers.length <= 64 &&
+      names.length === numbers.length &&
+      new Set(numbers).size === numbers.length &&
+      Number(connected) <= numbers.length,
+    'Invalid scan targets',
+  )
+  const targets = numbers.map((n, i) => {
+    requireValue(
+      /^[1-9]\d{0,4}$/.test(n) && Number(n) <= 65535 && Object.hasOwn(protocols, names[i]),
+      'Invalid scan target',
+    )
+    return { port: Number(n), protocol: names[i] as Protocol }
+  })
+  return { targets, duration_ms: Number(duration), connected: Number(connected) }
 }
 
 // Match the agent's labels against configuration. A previous revision may
@@ -314,8 +364,8 @@ export async function consume(batch: MessageBatch<Alert>, env: Env) {
   await env.DB.batch(
     batch.messages.map(({ body: a }) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status)
-     SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
+        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan)
+     SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
       ).bind(
         a.id,
         a.protocol,
@@ -330,6 +380,7 @@ export async function consume(batch: MessageBatch<Alert>, env: Env) {
         a.file_size ?? null,
         a.http_method ?? null,
         a.http_status ?? null,
+        a.scan ? JSON.stringify(a.scan) : null,
         a.agent_id,
       ),
     ),

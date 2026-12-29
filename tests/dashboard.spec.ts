@@ -92,6 +92,50 @@ test('new file actions notify once, filter independently and show context on mob
   expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
+test('high priority scan notice, targeted services and monitoring coverage', async ({ page }) => {
+  let incoming = false
+  await page.route('**/api/dashboard', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.canaries[0].scan_coverage = 'connect'
+    if (incoming)
+      data.alerts.unshift({
+        id: 'group',
+        agent_id: data.canaries[0].id,
+        source: '192.0.2.7',
+        destination: '192.0.2.9',
+        action: 'port_scan',
+        protocol: 'tcp',
+        received_at: data.now,
+        occurred_at: data.now,
+        scan: {
+          targets: [
+            { port: 22, protocol: 'ssh' },
+            { port: 445, protocol: 'smb' },
+          ],
+          connected: 1,
+          duration_ms: 250,
+        },
+      })
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto('/')
+  await page.locator('tbody tr').first().click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('SYN monitoring unavailable')
+  await page.keyboard.press('Escape')
+  incoming = true
+  await page.getByLabel('Refresh').click()
+  const notice = page.getByRole('alert')
+  await expect(notice).toContainText('High priority')
+  await notice.getByText('Port scan detected').click()
+  await page.getByLabel('Filter action').selectOption({ label: 'Port scan detected' })
+  await page.getByLabel('Search alerts...').fill('445')
+  await page.locator('.alert-row').first().click()
+  for (const label of ['192.0.2.7', 'SSH :22', 'SMB :445', '250 ms', 'Accepted on 1 of 2 ports'])
+    await expect(dialog).toContainText(label)
+})
+
 test('advanced files and hostnames survive mode changes, editing and mobile layout', async ({ page }) => {
   await page.goto('/')
   const name = `reports-${Date.now()}`

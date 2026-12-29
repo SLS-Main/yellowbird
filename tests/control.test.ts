@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { configuration, validateDraft, status, type Canary, type Service } from '../worker/model.ts'
 import { respond, route } from '../worker/index.ts'
-import { agents, alertContext, type Env } from '../worker/api.ts'
+import { agents, alertContext, scanContext, type Env } from '../worker/api.ts'
 import actions from '../internal/events/actions.json' with { type: 'json' }
 import { command, digest, installScript } from '../worker/installer.ts'
 
@@ -69,6 +69,42 @@ test('advanced settings validate virtual paths and assign a hostname only to com
   assert.throws(() => validateDraft({ ...base, services, hostname: 'a\r\nb' }))
 })
 
+const scanMeta = {
+  scan_duration_ms: '120',
+  scan_connected: '1',
+  scan_ports: '22,445',
+  scan_services: 'ssh,smb',
+}
+test('scan summaries retain only bounded TCP targets and counts', () => {
+  assert.deepEqual(scanContext({ ...scanMeta, payload: 'discard' }), {
+    targets: [
+      { port: 22, protocol: 'ssh' },
+      { port: 445, protocol: 'smb' },
+    ],
+    duration_ms: 120,
+    connected: 1,
+  })
+  for (const change of [
+    { scan_ports: '22,22' },
+    { scan_ports: '0,22' },
+    { scan_ports: '22,65536' },
+    { scan_services: 'ssh' },
+    { scan_services: 'ssh,custom' },
+    { scan_duration_ms: '10001' },
+    { scan_connected: '3' },
+  ]) {
+    assert.throws(() => scanContext({ ...scanMeta, ...change }))
+  }
+  assert.throws(() =>
+    validateDraft({
+      name: 'test',
+      location: 'Lab',
+      bind_ip: '127.0.0.1',
+      services: [{ type: 'tcp', port: 9999 }],
+    } as unknown as Canary),
+  )
+})
+
 test('managed events accept every registered action and reject unrelated protocols', async () => {
   const batches: unknown[][] = []
   const env = {
@@ -93,11 +129,17 @@ test('managed events accept every registered action and reject unrelated protoco
     local_addr: '192.0.2.1:21',
   }
   const items = Object.entries(actions).flatMap(([action, definition]) =>
-    definition.protocols.map((service) => ({ ...base, id: `${service}-${action}`, action, service })),
+    definition.protocols.map((service) => ({
+      ...base,
+      id: `${service}-${action}`,
+      action,
+      service,
+      metadata: action === 'port_scan' ? scanMeta : undefined,
+    })),
   )
   assert.equal((await post(items)).status, 202)
   assert.equal(batches[0].length, items.length)
-  for (const action of ['file_download', 'unknown', 'constructor']) {
+  for (const action of ['port_scan', 'file_download', 'unknown', 'constructor']) {
     assert.equal((await post([{ ...base, id: 'wrong', action, service: 'ssh' }])).status, 400)
   }
   assert.equal(batches.length, 1)
@@ -185,6 +227,7 @@ test('offline transitions emit exactly one alert per outage', () => {
   db.exec(readFileSync('migrations/0001_control.sql', 'utf8'))
   db.exec(readFileSync('migrations/0002_decoy_path.sql', 'utf8'))
   db.exec(readFileSync('migrations/0003_alert_context.sql', 'utf8'))
+  db.exec(readFileSync('migrations/0004_scan_detection.sql', 'utf8'))
   db.exec(
     `INSERT INTO canaries(id,name,location,services,bind_ip,created_at) VALUES('one','one','','[]','127.0.0.1',100)`,
   )

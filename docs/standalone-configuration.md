@@ -57,6 +57,7 @@ Use fictional content only: anyone reaching the service can read it. Files come 
 | Activity | Action keys |
 | --- | --- |
 | Connection or web request | `connection`, `http_request` |
+| Multi-port TCP scan or isolated, unconfirmed SYN | `port_scan`, `syn_probe` |
 | Guest session, FTP login refusal, server information | `guest_login`, `login_denied`, `server_info` |
 | SMB share access | `share_connect`, `share_denied` |
 | Browsing and file details | `directory_open`, `directory_list`, `metadata_query` |
@@ -67,6 +68,18 @@ Use fictional content only: anyone reaching the service can read it. Files come 
 FTP and SMB with virtual files can generate several alerts for one interaction. `file_open` means the client opened an SMB file or requested a valid FTP file, even if the data connection subsequently fails. `file_read` records the first content bytes sent. `file_download` records a complete transfer. For SMB this requires every byte on one open handle, in any order; repeated reads of the same range count once. A preview can fetch the entire file. The agent cannot determine whether the client saved it. `file_size` is the configured byte length, including on partial reads.
 
 HTTP(S) requests include `method` and `status` in metadata. Handshake-only listeners report connections. See the [action definitions](../internal/events/actions.json) for each protocol.
+
+### TCP scan detection
+
+The agent correlates contacts from one source IP to **two or more distinct enabled TCP decoy ports on one destination IP within 10 seconds**. It waits for two seconds without a new port, up to the end of the window, then issues a high-priority `port_scan` alert. Duration measures the interval between the first and last targeted ports. A source behind NAT can represent several clients.
+
+The detector groups scans for 60 seconds per source and destination. It retains the first bare connection alert for each port in a scan and suppresses repeated bare connections on those ports during the cooldown. Application actions and connections with payload samples remain separate. Tracking is bounded to 4,096 source/destination pairs and 64 ports per pair. New pairs can be missed at capacity.
+
+On Linux the agent attempts to open IPv4 and IPv6 raw TCP sockets. A kernel filter selects initial SYN headers and truncates them at the flags byte. Only contacts matching active listeners enter correlation. An isolated SYN without a matching accept after three seconds can produce a `syn_probe` alert. Packet loss, interruptions and spoofed addresses are possible. Traffic dropped before local delivery, unrelated ports and UDP are outside this monitor's scope.
+
+The bundled systemd unit includes `CAP_NET_RAW`. If the monitor cannot open a socket, the agent logs a warning and still correlates accepted connections for that address family. Check `scan_coverage` at startup. Removing `CAP_NET_RAW` from `AmbientCapabilities` and `CapabilityBoundingSet` disables raw monitoring for the service. Restart after changing permissions.
+
+Use `{"actions":["port_scan","syn_probe"]}` as a destination filter to route both alert types. `port_scan` uses `tcp` for both service ID and protocol. `syn_probe` uses the target's service ID and protocol. The default JSON webhook includes the scan details in `metadata`; for custom templates use `{{ index .Metadata "scan_ports" }}` and `{{ index .Metadata "scan_services" }}`.
 
 ## Alerts
 

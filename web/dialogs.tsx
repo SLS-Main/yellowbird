@@ -12,7 +12,7 @@ import {
   type Alert,
   type Installation,
 } from '../worker/model'
-import { agent, request, title } from './api'
+import { agent, request, title, targets } from './api'
 import { Advanced } from './advanced'
 
 export type Modal =
@@ -397,6 +397,19 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             )}
             <dt>Last heartbeat</dt>
             <dd>{date(canary.last_seen)}</dd>
+            <dt>Scan detection</dt>
+            <dd>
+              {canary.scan_coverage
+                ? {
+                    syn: 'TCP connections + SYN (IPv4 and IPv6)',
+                    syn4: 'TCP connections + SYN (IPv4 only)',
+                    syn6: 'TCP connections + SYN (IPv6 only)',
+                    connect: 'TCP connections only · SYN monitoring unavailable',
+                  }[canary.scan_coverage]
+                : canary.last_seen
+                  ? 'Not reported'
+                  : 'Awaiting heartbeat'}
+            </dd>
             <dt>Agent</dt>
             <dd>{canary.version ? `${canary.version} · ${canary.architecture}` : 'Awaiting heartbeat'}</dd>
             <dt>Configuration</dt>
@@ -472,6 +485,22 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dd>{a.source || '—'}</dd>
             <dt>Destination</dt>
             <dd>{a.destination || '—'}</dd>
+            {a.scan && (
+              <>
+                <dt>Priority</dt>
+                <dd>
+                  <span className="scan-priority">High</span>
+                </dd>
+                <dt>Targeted ports</dt>
+                <dd>{targets(a)}</dd>
+                <dt>Scan duration</dt>
+                <dd>{a.scan.duration_ms === 0 ? '<1 ms' : `${a.scan.duration_ms.toLocaleString()} ms`}</dd>
+                <dt>Connections</dt>
+                <dd>
+                  Accepted on {a.scan.connected} of {a.scan.targets.length} ports
+                </dd>
+              </>
+            )}
             {a.decoy_hostname && (
               <>
                 <dt>Decoy hostname</dt>
@@ -509,6 +538,18 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dt>Status</dt>
             <dd>{a.acknowledged_at ? `Acknowledged by ${a.acknowledged_by || 'admin'}` : 'Open'}</dd>
           </dl>
+          {a.scan && (
+            <p>
+              One source contacted multiple decoy ports within 10 seconds. A SYN alone does not confirm the
+              source’s identity.
+            </p>
+          )}
+          {a.action === 'syn_probe' && (
+            <p>
+              The agent saw a TCP SYN without a matching accepted connection within three seconds. This can
+              indicate a half-open scan or an interrupted connection.
+            </p>
+          )}
           {a.action === 'file_download' && (
             <p>The agent sent the entire file. The client may have previewed or saved it.</p>
           )}

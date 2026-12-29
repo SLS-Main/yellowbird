@@ -19,6 +19,7 @@ Alongside the event ID, agent ID, protocol, action, endpoints and timestamps, th
 - `decoy_hostname`, `decoy_share` (stored as `share_name`) and `decoy_path` must match the current service configuration. A delayed event with an obsolete name still creates an alert without that name.
 - `file_size` is the size in bytes of a recognized virtual file. See [transfer semantics](standalone-configuration.md#alert-actions).
 - For `http_request`, `method` and `status` become `http_method` and `http_status` for standard HTTP methods and supported page status codes.
+- `port_scan` uses `service: "tcp"`, source and destination IPs without port suffixes, and high priority. `metadata.scan_ports` and `metadata.scan_services` are parallel comma-separated strings for 2–64 distinct TCP ports and supported service protocols. `scan_duration_ms` (0–10000) and `scan_connected` (number of ports with accepted connections) are decimal strings. The Worker projects these into `scan: {targets: [{port, protocol}], duration_ms, connected}`. `tcp` is an alert protocol only. `syn_probe` uses the individual decoy's protocol and normal endpoints.
 
 The Worker discards other metadata and payloads before enqueueing. The dashboard's bootstrap disables payload capture.
 
@@ -27,6 +28,8 @@ The Worker discards other metadata and payloads before enqueueing. The dashboard
 `POST /v1/agents/{agent_id}/heartbeat`
 
 Includes agent version, OS, architecture, active service count, configuration revision, and send time. The server records its own receive time for reachability decisions and must not rely on the agent clock alone.
+
+`scan_coverage` reports accepted connections only (`connect`), plus SYN monitoring for both families (`syn`), IPv4 only (`syn4`) or IPv6 only (`syn6`). Missing or unrecognized values appear as unknown.
 
 ## Configuration
 

@@ -101,6 +101,8 @@ func (m *Manager) Notify(event events.Event) {
 		message, err := m.console.Render(view)
 		if err != nil {
 			m.logger.Error("render console alert", "error", err)
+		} else if event.Action == "port_scan" {
+			m.logger.Error(message, "severity", "high")
 		} else {
 			m.logger.Warn(message)
 		}

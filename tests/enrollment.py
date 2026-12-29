@@ -76,7 +76,15 @@ def delivered():
     snapshot = call("/api/dashboard")
     item = next(c for c in snapshot["canaries"] if c["id"] == key)
     if item["last_seen"] and item["applied_revision"] == "2":
+        assert item["scan_coverage"] in ("connect", "syn", "syn4", "syn6")
         alerts = [a for a in snapshot["alerts"] if a["agent_id"] == key]
+        scans = [a for a in alerts if a["action"] == "port_scan"]
+        if not scans:
+            return
+        assert len(scans) == 1 and scans[0]["source"] == "127.0.0.1"
+        summary = scans[0]["scan"]
+        assert summary["connected"] == 2 and 0 <= summary["duration_ms"] <= 10000
+        assert {t["protocol"]: t["port"] for t in summary["targets"]} == {"ftp": ftp_port, "http": port}
         if not any(a["http_method"] == "GET" and a["http_status"] == 200 and
                    a["decoy_hostname"] == draft["hostname"] for a in alerts):
             return
@@ -94,6 +102,7 @@ def delivered():
 
 try:
     script = call("/install.sh")
+    assert b"CAP_NET_RAW" in script
     subprocess.run(["bash", "-n"], input=script, check=True)
     assert hashlib.sha256(script).hexdigest() in created["command"]
     arch = "ARM64" if platform.machine() == "aarch64" else "AMD64"

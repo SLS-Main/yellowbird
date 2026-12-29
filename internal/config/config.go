@@ -408,7 +408,7 @@ func validateFilter(field string, filter AlertFilter, serviceIDs map[string]bool
 		}
 	}
 	for _, protocol := range filter.Protocols {
-		if !supportedServices[protocol] {
+		if !supportedServices[protocol] && protocol != "tcp" {
 			return fmt.Errorf("%s references unsupported protocol %q", field, protocol)
 		}
 	}

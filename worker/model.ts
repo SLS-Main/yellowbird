@@ -51,12 +51,19 @@ export type Canary = Draft & {
   architecture: string | null
   applied_revision: string | null
   running_services: number | null
+  scan_coverage?: 'connect' | 'syn' | 'syn4' | 'syn6' | null
+}
+export type Scan = {
+  targets: { port: number; protocol: Protocol }[]
+  duration_ms: number
+  connected: number
 }
 export type Alert = {
   agent_id: string
   id: string
-  protocol: Protocol | 'health'
+  protocol: Protocol | 'health' | 'tcp'
   action: string
+  scan?: Scan | null
   decoy_path?: string | null
   decoy_hostname?: string | null
   share_name?: string | null

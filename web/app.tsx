@@ -20,6 +20,7 @@ import {
   FileDown,
   FileText,
   ShieldX,
+  Radar,
   Monitor,
   Server,
   BookOpen,
@@ -40,7 +41,7 @@ import {
   type Canary,
   type Snapshot,
 } from '../worker/model'
-import { agent, ago, request, title } from './api'
+import { agent, ago, request, title, targets } from './api'
 import { Chart } from './chart'
 import { Dialogs, type Modal } from './dialogs'
 import './styles.css'
@@ -160,6 +161,7 @@ export function AlertIcon({ a }: { a: Alert }) {
               mssql: Database,
               rdp: Monitor,
               health: TriangleAlert,
+              tcp: Radar,
             }[a.protocol]
   return (
     <i className={'tile ' + a.protocol}>
@@ -189,6 +191,8 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
             a.decoy_hostname,
             a.share_name,
             a.http_status,
+            targets(a),
+            a.scan ? 'High priority' : '',
           ]
             .join(' ')
             .toLowerCase()
@@ -235,7 +239,10 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
         >
           <AlertIcon a={a} />
           <span className="alert-text">
-            <strong>{title(a)}</strong>
+            <strong>
+              {title(a)}
+              {a.scan && <small className="scan-priority">High</small>}
+            </strong>
             <span>
               {agent(data, a)?.name}
               {a.decoy_path && (
@@ -247,7 +254,13 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
               {a.source && (
                 <>
                   {' '}
-                  <em>·</em> {a.source.replace(/:\d+$/, '')}
+                  <em>·</em> {a.scan ? a.source : a.source.replace(/:\d+$/, '')}
+                </>
+              )}
+              {a.scan && (
+                <>
+                  {' '}
+                  <em>·</em> {targets(a)}
                 </>
               )}
             </span>
@@ -462,15 +475,17 @@ function AlertNotice({
   dismiss: () => void
 }) {
   const counts = new Map<string, number>()
-  for (const a of alerts) {
+  const high = alerts.some((a) => a.scan)
+  for (const a of [...alerts].sort((a, b) => Number(!!b.scan) - Number(!!a.scan))) {
     const label = title(a)
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   return (
-    <div className="alert-notice" role="status">
+    <div className={'alert-notice' + (high ? ' urgent' : '')} role={high ? 'alert' : 'status'}>
       <Bell />
       <button onClick={review}>
         <strong>
+          {high ? 'High priority · ' : ''}
           {alerts.length} new {alerts.length === 1 ? 'alert' : 'alerts'} <ArrowRight />
         </strong>
         <span>{Array.from(counts, ([label, n]) => (n > 1 ? `${label} × ${n}` : label)).join(' · ')}</span>

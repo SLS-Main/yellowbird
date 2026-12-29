@@ -65,7 +65,7 @@ Confirm the console requires login, the agent hostname denies `/api/dashboard`, 
 
 ## Operator workflow
 
-Use a dedicated, fresh Linux x86_64 or ARM64 host running systemd. Install Bash, sudo, curl, CA certificates, coreutils, getent and useradd. The generated command refuses to overwrite existing Canary files or users. It creates an unprivileged service account, writes a root-owned configuration accessible to the service group, installs the unit, and enables it at boot. The token can remain in shell history or clipboard history; use a private terminal and clear it after enrollment.
+Use a dedicated, fresh Linux x86_64 or ARM64 host running systemd. Install Bash, sudo, curl, CA certificates, coreutils, getent and useradd. The generated command refuses to overwrite existing Canary files or users. It creates a dedicated service account, writes a root-owned configuration accessible to the service group, installs the unit, and enables it at boot. The unit grants `CAP_NET_BIND_SERVICE` and `CAP_NET_RAW` for low ports and SYN monitoring. The token can remain in shell history or clipboard history; use a private terminal and clear it after enrollment.
 
 In **Canaries**, choose a row to inspect status, issue a new token for a pending installation, edit service bindings or remove the canary. Pending tokens expire after 15 minutes. Tokens and agent credentials are stored as hashes. An interrupted installation after exchange needs a new canary registration; inspect any partially installed files before retrying.
 
@@ -79,6 +79,12 @@ In **Alerts**, filter by action and acknowledgment status, or search by filename
 
 The scheduled handler runs every minute; after two minutes without a heartbeat it adds a single offline alert. Pending tokens do not trigger outages. Alerts expire after 30 days. Monitor the dead-letter queue for undelivered events.
 
+### Port scans
+
+Choose a canary and check **Scan detection** for its last reported coverage. **TCP connections only** means that incomplete handshakes are invisible to the agent. **Not reported** indicates that the last heartbeat had no coverage information.
+
+In **Alerts**, select **Port scan detected** to see high-priority summaries. Two distinct decoy ports contacted by one source on one destination IP within 10 seconds trigger a summary. Open it to review ports, services, duration and how many ports accepted connections. **Unconfirmed SYN probe** identifies an isolated attempt that did not result in an accepted connection within three seconds. See [TCP scan detection](standalone-configuration.md#tcp-scan-detection) for grouping and limitations.
+
 ### Advanced service settings
 
 **Add canary** and **Edit** start in **Simple** mode. Choose **Advanced** to set the shared decoy hostname and customize each enabled service. Switching modes preserves your changes. Review each enabled tab before saving. Removing a service and saving removes its configuration.
@@ -88,7 +94,7 @@ The scheduled handler runs every minute; after two minutes without a heartbeat i
 - **Alerts**: file and directory events include the configured virtual path when it still exists in the current revision. The dashboard omits unknown names and file contents from alerts.
 - **HTTP and HTTPS**: customize the server header, page title, message and status. HTTPS can use a separate certificate hostname. SSH and FTP preview their greeting. MySQL and MS SQL advertise configurable versions; RDP can report a TLS or NLA requirement. These database and RDP exchanges have no hostname field.
 
-When upgrading, apply D1 migrations through `0003_alert_context.sql`, deploy the Worker, then upgrade the Linux agents. An older Worker rejects batches containing unfamiliar actions. Older agents reject unfamiliar configuration fields and keep their last working configuration. Check that the reported revision syncs.
+When upgrading, apply D1 migrations through `0004_scan_detection.sql`, deploy the Worker, then upgrade the Linux agents. For SYN monitoring, update existing service units with the [new capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Check the reported revision and scan coverage after the next heartbeat.
 
 ## LAN preview
 

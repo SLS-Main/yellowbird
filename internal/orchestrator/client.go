@@ -33,6 +33,7 @@ type Heartbeat struct {
 	OS             string    `json:"os"`
 	Architecture   string    `json:"architecture"`
 	ServiceCount   int       `json:"service_count"`
+	ScanCoverage   string    `json:"scan_coverage"`
 	ConfigRevision string    `json:"config_revision,omitempty"`
 	SentAt         time.Time `json:"sent_at"`
 }
@@ -77,8 +78,8 @@ func (c *Client) SendEvents(ctx context.Context, pending []events.Pending) error
 	return c.post(ctx, "events", items)
 }
 
-func (c *Client) Heartbeat(ctx context.Context, version, revision string, serviceCount int) error {
-	body := Heartbeat{AgentID: c.agentID, Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH, ServiceCount: serviceCount, ConfigRevision: revision, SentAt: time.Now().UTC()}
+func (c *Client) Heartbeat(ctx context.Context, version, revision string, serviceCount int, coverage string) error {
+	body := Heartbeat{AgentID: c.agentID, Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH, ServiceCount: serviceCount, ConfigRevision: revision, ScanCoverage: coverage, SentAt: time.Now().UTC()}
 	return c.post(ctx, "heartbeat", body)
 }
 

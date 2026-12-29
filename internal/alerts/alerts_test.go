@@ -21,6 +21,27 @@ import (
 
 func boolValue(value bool) *bool { return &value }
 
+func TestScanNotification(t *testing.T) {
+	var output bytes.Buffer
+	manager, err := New(config.AlertsConfig{Webhooks: []config.WebhookAlertConfig{{
+		ID: "scan", URL: "https://example.test/alert", Filter: config.AlertFilter{Actions: []string{"port_scan"}},
+	}}}, t.TempDir(), 10, slog.New(slog.NewTextHandler(&output, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	manager.Notify(events.Event{Service: "ssh", Action: "connection"})
+	manager.Notify(events.Event{Service: "tcp", ServiceID: "tcp", Action: "port_scan", RemoteAddr: "192.0.2.2", LocalAddr: "192.0.2.1",
+		Metadata: map[string]string{"severity": "high", "scan_ports": "22,445", "scan_services": "ssh,smb", "scan_duration_ms": "100", "scan_connected": "1"}})
+	if !strings.Contains(output.String(), "ports=22,445 services=ssh,smb duration=100ms") || !strings.Contains(output.String(), "severity=high") {
+		t.Fatal(output.String())
+	}
+	items, err := manager.webhooks[0].spool.List(10)
+	if err != nil || len(items) != 1 || items[0].Event.Metadata["scan_ports"] != "22,445" {
+		t.Fatal(items, err)
+	}
+}
+
 func TestDownloadAlertRouting(t *testing.T) {
 	var log bytes.Buffer
 	dir := t.TempDir()

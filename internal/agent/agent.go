@@ -17,6 +17,7 @@ import (
 	"github.com/open-canary-platform/canary/internal/config"
 	"github.com/open-canary-platform/canary/internal/events"
 	"github.com/open-canary-platform/canary/internal/orchestrator"
+	"github.com/open-canary-platform/canary/internal/scan"
 	"github.com/open-canary-platform/canary/internal/service"
 	"github.com/open-canary-platform/canary/internal/storage"
 )
@@ -30,6 +31,7 @@ type Agent struct {
 	spool     *events.Spool
 	cachePath string
 	failed    chan error
+	scans     *scan.Detector
 
 	// Only the configuration worker changes listeners. Heartbeats and
 	// Status read the published snapshot without waiting for network I/O.
@@ -47,6 +49,7 @@ func New(cfg config.Config, version string, logger *slog.Logger) (*Agent, error)
 	a := &Agent{
 		logger: logger, bootstrap: cfg, current: cfg, version: version,
 		failed: make(chan error, 1),
+		scans:  scan.New(cfg.Agent.ID),
 	}
 	if cfg.Orchestrator.URL != "" {
 		client, err := orchestrator.New(cfg)
@@ -78,6 +81,8 @@ func (a *Agent) Run(parent context.Context) (err error) {
 		}
 		err = errors.Join(err, a.alerts.Close())
 	}()
+	stopScans := a.scans.Start(ctx, a.logger, a.record)
+	defer stopScans()
 	if a.client != nil {
 		if err := a.restore(ctx); err != nil && !errors.Is(err, os.ErrNotExist) {
 			a.logger.Warn("cached configuration unavailable; using bootstrap", "error", err)
@@ -89,7 +94,7 @@ func (a *Agent) Run(parent context.Context) (err error) {
 		}
 	}
 	a.alerts.Start(ctx)
-	a.logger.Info("agent started", "id", a.bootstrap.Agent.ID, "services", len(a.current.ActiveServices()), "standalone", a.client == nil)
+	a.logger.Info("agent started", "id", a.bootstrap.Agent.ID, "services", len(a.current.ActiveServices()), "standalone", a.client == nil, "scan_coverage", a.scans.Coverage())
 
 	var workers sync.WaitGroup
 	if a.client != nil {
@@ -133,6 +138,9 @@ func (a *Agent) fail(err error) {
 }
 
 func (a *Agent) record(event events.Event) {
+	if a.scans.Repeated(event) {
+		return
+	}
 	events.Normalize(&event)
 	if a.spool != nil {
 		if err := a.spool.Put(event); err != nil {
@@ -170,7 +178,7 @@ func (a *Agent) snapshot() (string, int) {
 
 func (a *Agent) sendHeartbeat(ctx context.Context) {
 	revision, count := a.snapshot()
-	if err := a.client.Heartbeat(ctx, a.version, revision, count); err != nil && ctx.Err() == nil {
+	if err := a.client.Heartbeat(ctx, a.version, revision, count, a.scans.Coverage()); err != nil && ctx.Err() == nil {
 		a.logger.Warn("heartbeat failed", "error", err)
 	}
 }
@@ -237,6 +245,9 @@ func (a *Agent) apply(ctx context.Context, next config.Config, revision string, 
 	if staged != nil {
 		old := a.manager
 		a.manager = staged
+		for _, e := range staged.Monitor(a.scans, next) {
+			a.record(e)
+		}
 		staged.Start()
 		if old != nil {
 			drain, cancel := context.WithTimeout(ctx, a.bootstrap.Agent.ShutdownTimeout)
@@ -255,6 +266,6 @@ func (a *Agent) apply(ctx context.Context, next config.Config, revision string, 
 
 func (a *Agent) Status() []byte {
 	revision, count := a.snapshot()
-	b, _ := json.Marshal(map[string]any{"agent_id": a.bootstrap.Agent.ID, "revision": revision, "services": count})
+	b, _ := json.Marshal(map[string]any{"agent_id": a.bootstrap.Agent.ID, "revision": revision, "services": count, "scan_coverage": a.scans.Coverage()})
 	return b
 }

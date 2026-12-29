@@ -22,8 +22,12 @@ export function ago(t: number | null, now: number) {
 }
 export function title(a: Alert) {
   if (a.protocol === 'health') return 'Canary offline'
+  if (a.protocol === 'tcp') return 'Port scan detected'
   const method = a.http_method ? `${a.http_method} ` : ''
   return `${protocols[a.protocol][0]} ${method}${actionDefinition(a.action)?.label ?? a.action.replaceAll('_', ' ')}`
+}
+export function targets(a: Alert) {
+  return a.scan?.targets.map((t) => `${protocols[t.protocol][0]} :${t.port}`).join(' · ')
 }
 export function agent(data: Snapshot, a: Alert): Canary | undefined {
   return data.canaries.find((c) => c.id === a.agent_id)

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/open-canary-platform/canary/internal/config"
 	"github.com/open-canary-platform/canary/internal/events"
+	"github.com/open-canary-platform/canary/internal/scan"
 )
 
 type Sink func(events.Event)
@@ -43,6 +45,7 @@ func (l listenerBase) eventMetadata() map[string]string {
 
 type binding struct {
 	raw      *net.TCPListener
+	limited  *limitedListener
 	listener net.Listener
 	runner   runner
 }
@@ -76,7 +79,8 @@ func prepareBinding(ctx context.Context, base listenerBase, previous *Manager, s
 	if err != nil {
 		return binding{}, err
 	}
-	b := binding{raw: raw, listener: limitedListener{raw, slots}}
+	limited := &limitedListener{Listener: raw, slots: slots}
+	b := binding{raw: raw, limited: limited, listener: limited}
 	switch s.Type {
 	case "http", "https":
 		if s.Type == "https" {
@@ -129,6 +133,19 @@ func (m *Manager) Discard() {
 	}
 }
 
+// Monitor installs the accept hook below TLS and reports the actual bound
+// addresses, including resolved hostnames and dual-stack wildcard listeners.
+func (m *Manager) Monitor(d *scan.Detector, cfg config.Config) []events.Event {
+	var targets []scan.Target
+	for _, s := range cfg.ActiveServices() {
+		b := m.bindings[s.Listen]
+		b.limited.observe = d.Accepted
+		addr := b.raw.Addr().(*net.TCPAddr).AddrPort()
+		targets = append(targets, scan.Target{Address: netip.AddrPortFrom(addr.Addr().Unmap().WithZone(""), addr.Port()), Protocol: s.Type, ID: s.ID, Hostname: s.Hostname})
+	}
+	return d.Configure(targets)
+}
+
 func (m *Manager) Start() {
 	for _, b := range m.bindings {
 		b.runner.start(b.listener)
@@ -149,7 +166,8 @@ func (m *Manager) Stop(ctx context.Context) error {
 
 type limitedListener struct {
 	net.Listener
-	slots chan struct{}
+	slots   chan struct{}
+	observe func(netip.AddrPort, netip.AddrPort)
 }
 
 func (l limitedListener) Accept() (net.Conn, error) {
@@ -157,6 +175,9 @@ func (l limitedListener) Accept() (net.Conn, error) {
 		conn, err := l.Listener.Accept()
 		if err != nil {
 			return nil, err
+		}
+		if l.observe != nil {
+			l.observe(conn.RemoteAddr().(*net.TCPAddr).AddrPort(), conn.LocalAddr().(*net.TCPAddr).AddrPort())
 		}
 		select {
 		case l.slots <- struct{}{}:

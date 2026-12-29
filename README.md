@@ -29,6 +29,7 @@ Choose [Advanced](docs/dashboard.md#advanced-service-settings) to set a decoy ho
 - HTTP and HTTPS decoys with bounded request capture
 - Optional read-only FTP and SMB2 guest shares with virtual files, folders and access alerts
 - Custom web pages, generated HTTPS certificate names, SSH greetings, database versions and RDP negotiation responses
+- [High-priority TCP scan alerts](docs/standalone-configuration.md#tcp-scan-detection) across enabled decoys, with Linux SYN monitoring and automatic connection-only fallback
 - Separate disk queues for managed event uploads and each HTTPS webhook
 - At-least-once batched alert delivery with event IDs for server-side deduplication
 - Authenticated HTTPS control-plane connection, optional private CA, and optional mTLS
@@ -57,7 +58,7 @@ Validate without starting listeners:
 
 The example binds all eight decoys to **loopback only**, with payload capture disabled. From another terminal, run `curl http://127.0.0.1:8080/check` and inspect `data/alerts.jsonl`. Set each `listen` address to the intended network interface for deployment.
 
-The [systemd unit](packaging/systemd/canary.service) expects a dedicated `canary` user/group, `/usr/local/bin/canary` and `/etc/canary/config.json`. Set `agent.data_dir` to `/var/lib/canary`. The unit creates that directory with mode `0700` and grants low-port binding capability. Protect configuration and key files from other users.
+The [systemd unit](packaging/systemd/canary.service) expects a dedicated `canary` user/group, `/usr/local/bin/canary` and `/etc/canary/config.json`. Set `agent.data_dir` to `/var/lib/canary`. The unit creates that directory with mode `0700` and grants low-port binding and raw socket capabilities. Remove `CAP_NET_RAW` from both capability lines if you only need accepted-connection correlation. Protect configuration and key files from other users.
 
 ### Upgrading from the initial agent
 
