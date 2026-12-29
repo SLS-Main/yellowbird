@@ -131,7 +131,15 @@ export async function manage(
   const output = body.format === undefined ? null : presentation(kind as Endpoint['kind'], body)
   const sealed =
     create || connection !== undefined
-      ? await seal(env, id, destination(kind as Endpoint['kind'], connection as Record<string, unknown>))
+      ? await seal(
+          env,
+          id,
+          destination(
+            kind as Endpoint['kind'],
+            connection as Record<string, unknown>,
+            env.privateDestinations,
+          ),
+        )
       : null
   requireValue(
     !(await db.prepare('SELECT id FROM alert_endpoints WHERE name=? AND id<>?').bind(name, id).first()),

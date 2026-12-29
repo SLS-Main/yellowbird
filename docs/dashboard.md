@@ -1,6 +1,6 @@
 # Dashboard deployment
 
-One deployment manages one fleet. All users allowed into the console have administrator privileges. Use two distinct hostnames on a zone you control.
+One deployment manages one fleet. All users allowed into the console have administrator privileges. For a closed network, follow [Self-host on premises](onprem.md). For Cloudflare, use two distinct hostnames on a zone you control.
 
 ## Protect the console first
 
@@ -75,13 +75,15 @@ The scheduled handler runs every minute; after two minutes without a heartbeat i
 
 ### Alert destinations
 
-**Production setup.** `npm run deploy` initializes this automatically. For a manual deployment without an existing key, generate one with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
+**Cloudflare.** `npm run deploy` initializes this automatically. For a manual deployment without an existing key, generate one with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
 
 ```sh
 npx wrangler secret put ALERT_KEY -c wrangler.deploy.jsonc
 ```
 
 Keep this secret across deployments. It protects all connection details, including recipients, webhook URLs and passwords, with AES-256-GCM. Losing or replacing it requires re-entering every connection. The dashboard works without the key but cannot configure or send notifications. Optionally set `ALERT_HOSTS` under `vars` in your deployment config to restrict outbound deliveries to comma-separated, exact DNS hostnames. Keep provider URLs and authentication headers out of logs.
+
+**On premises.** The server initializes its own key. [Allow internal notification hosts](onprem.md#internal-notifications) before sending a test.
 
 **Local preview.** The startup scripts create a private, ignored `.dev.vars` file containing a separate `ALERT_KEY` if the file does not already exist. For an existing file, add a unique key manually. Local delivery requires explicit host approval. For example, add the following line to `.dev.vars` and restart the preview:
 
@@ -95,7 +97,7 @@ Approve only trusted receivers. Anyone with access to the unauthenticated previe
 
 | Provider | Connection |
 | --- | --- |
-| Email (SMTP) | Public server hostname, TLS on port 465 or required STARTTLS on 587, username and password or app password (AUTH PLAIN or LOGIN), authorized sender and up to ten comma-separated recipients. Recipients appear together in the To header. |
+| Email (SMTP) | Server DNS hostname, TLS on port 465 or required STARTTLS on 587, username and password or app password (AUTH PLAIN or LOGIN), authorized sender and up to ten comma-separated recipients. Recipients appear together in the To header. |
 | HTTPS webhook | HTTPS URL on port 443 and optional bearer token. Accept JSON or plain text POSTs according to the chosen format and return a 2xx status directly. Redirects are rejected. |
 | Slack | Incoming webhook URL for the target channel. |
 | Microsoft Teams | Workflow webhook URL that accepts an Adaptive Card message via POST. |

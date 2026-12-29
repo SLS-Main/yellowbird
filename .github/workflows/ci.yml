@@ -35,5 +35,7 @@ jobs:
       - run: npm ci
       - run: npm run deploy:check
       - run: npm test
+      - run: node scripts/onprem.mjs
+      - run: bash tests/onprem.sh
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui

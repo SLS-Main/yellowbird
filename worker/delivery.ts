@@ -14,29 +14,33 @@ export type Destination =
   | { kind: 'pagerduty'; key: string }
   | { kind: 'slack' | 'teams' | 'discord' | 'webhook'; url: string; bearer: string }
 
-function hostname(value: unknown) {
+function hostname(value: unknown, privateDNS: boolean) {
   const host = text(value, 253, 'hostname').toLowerCase()
   requireValue(
     /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host) &&
-      !/\.(local|internal|localhost|lan|home|invalid|arpa)$/.test(host),
-    'Use a public DNS hostname',
+      (privateDNS || !/\.(local|internal|localhost|lan|home|invalid|arpa)$/.test(host)),
+    privateDNS ? 'Use a fully qualified DNS hostname' : 'Use a public DNS hostname',
   )
   return host
 }
-function address(value: unknown) {
+function address(value: unknown, privateDNS: boolean) {
   const mail = text(value, 254, 'email address')
   requireValue(
     /^[a-z0-9_+.-]{1,64}@[a-z0-9.-]+$/i.test(mail) && !mail.includes('..'),
     'Invalid email address',
   )
-  hostname(mail.split('@')[1])
+  hostname(mail.split('@')[1], privateDNS)
   return mail
 }
 
-export function destination(kind: EndpointKind, raw: Record<string, unknown>): Destination {
+export function destination(
+  kind: EndpointKind,
+  raw: Record<string, unknown>,
+  privateDNS = false,
+): Destination {
   requireValue(raw && typeof raw === 'object', 'Enter connection settings')
   if (kind === 'smtp') {
-    const host = hostname(raw.host)
+    const host = hostname(raw.host, privateDNS)
     const port = raw.port
     const username = text(raw.username, 254, 'SMTP username')
     const password = raw.password
@@ -49,8 +53,10 @@ export function destination(kind: EndpointKind, raw: Record<string, unknown>): D
         !/[\0\r\n]/.test(password),
       'Enter SMTP credentials',
     )
-    const from = address(raw.from)
-    const to = text(raw.to, 800, 'recipients').split(',').map(address)
+    const from = address(raw.from, privateDNS)
+    const to = text(raw.to, 800, 'recipients')
+      .split(',')
+      .map((v) => address(v, privateDNS))
     requireValue(to.length <= 10, 'Enter at most 10 recipients')
     return { kind, mail: { host, port, username, password, from, to: [...new Set(to)] } }
   }
@@ -67,7 +73,7 @@ export function destination(kind: EndpointKind, raw: Record<string, unknown>): D
     url && url.protocol === 'https:' && !url.port && !url.hash && !url.username && !url.password,
     'Use an HTTPS URL on port 443 without embedded credentials or a fragment',
   )
-  const host = hostname(url.hostname)
+  const host = hostname(url.hostname, privateDNS)
   if (kind === 'slack')
     requireValue(
       ['hooks.slack.com', 'hooks.slack-gov.com'].includes(host) && url.pathname.startsWith('/services/'),

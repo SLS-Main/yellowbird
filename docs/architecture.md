@@ -20,17 +20,16 @@ Only a managed agent reads its last accepted remote configuration. At startup an
 The versioned HTTPS contract separates the agent from the service implementation:
 
 - [Cloudflare](dashboard.md): a Worker serves protected static assets and admin APIs on one hostname, and enrollment, bundled agent binaries and agent endpoints on a second. D1 stores configuration, token hashes and alert history. Queues buffers events and a scheduled handler checks health.
-- Planned: an on-prem service implementing the same contract.
+- [On premises](onprem.md): a single HTTPS server runs the same dashboard, API, event handling and delivery logic. The console uses a local administrator credential. SQLite commits incoming alerts and queued notifications in one transaction before acknowledging the batch. A timer handles retries, health checks and retention. All downloads are local.
 
 ## Security boundaries
 
 - Enrollment exchanges a short-lived, single-use token for a scoped bearer credential. mTLS support is available in the Go client for compatible servers.
 - Binary updates will not execute arbitrary control-plane payloads. The planned updater requires signed manifests, digest verification, staged replacement, rollback, and an explicit local update policy.
-- Offline detection compares the last accepted heartbeat or enrollment time to a two-minute threshold. A D1 trigger emits one alert per offline transition.
+- Offline detection compares the last accepted heartbeat or enrollment time to a two-minute threshold. A database trigger emits one alert per offline transition.
 
-## Delivery phases
+## Planned improvements
 
 1. Harden the agent: protocol state machines, limits, metrics, fuzzing and release automation.
-2. Extend the control plane with tenancy/RBAC, notification routing, credential rotation and audit history.
-3. Ship both Cloudflare and on-prem deployments behind conformance tests for the same API.
-4. Add signed unattended updates, high availability, SIEM/webhook integrations, and long-term retention controls.
+2. Extend the control plane with tenancy/RBAC, credential rotation and audit history.
+3. Add signed unattended updates, high availability and long-term retention controls.

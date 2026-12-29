@@ -25,6 +25,7 @@ export interface Env {
   ALERT_KEY?: string
   ALERT_HOSTS?: string
   LOCAL_PREVIEW?: string
+  privateDestinations?: boolean
   BINARIES?: R2Bucket
   ASSETS: Fetcher
   ADMIN_HOST: string
@@ -451,34 +452,40 @@ export function alertContext(c: Canary, protocol: string, action: string, meta?:
 }
 
 export async function consume(batch: MessageBatch<EventMessage>, env: Env) {
-  const alerts = batch.messages.map((m) => m.body).filter((a): a is Alert => 'agent_id' in a)
+  await storeEvents(batch.messages, env.DB)
+  await dispatch(env)
+}
+
+export async function storeEvents(messages: readonly { body: EventMessage }[], db: D1Database) {
+  const alerts = messages.map((m) => m.body).filter((a): a is Alert => 'agent_id' in a)
   if (alerts.length)
-    await env.DB.batch(
+    await db.batch(
       alerts.map((a) =>
-        env.DB.prepare(
-          `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan,icmp)
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan,icmp)
      SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
-        ).bind(
-          a.id,
-          a.protocol,
-          a.action,
-          a.source,
-          a.destination,
-          a.occurred_at,
-          a.received_at,
-          a.decoy_path ?? null,
-          a.decoy_hostname ?? null,
-          a.share_name ?? null,
-          a.file_size ?? null,
-          a.http_method ?? null,
-          a.http_status ?? null,
-          a.scan ? JSON.stringify(a.scan) : null,
-          a.icmp ? JSON.stringify(a.icmp) : null,
-          a.agent_id,
-        ),
+          )
+          .bind(
+            a.id,
+            a.protocol,
+            a.action,
+            a.source,
+            a.destination,
+            a.occurred_at,
+            a.received_at,
+            a.decoy_path ?? null,
+            a.decoy_hostname ?? null,
+            a.share_name ?? null,
+            a.file_size ?? null,
+            a.http_method ?? null,
+            a.http_status ?? null,
+            a.scan ? JSON.stringify(a.scan) : null,
+            a.icmp ? JSON.stringify(a.icmp) : null,
+            a.agent_id,
+          ),
       ),
     )
-  await dispatch(env)
 }
 export async function maintain(env: Env) {
   const now = Date.now()

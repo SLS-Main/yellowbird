@@ -17,6 +17,18 @@ npm run deploy
 
 Enter the two hostnames, Zero Trust team name and application AUD when prompted. The command builds both Linux agents, provisions D1 and Queues, applies migrations, deploys the Worker and creates the alert encryption key. Back up the key file it prints. Run `npm run deploy` again for updates, or `npm run deploy:check` for a local dry run. [Deployment and verification guide](docs/dashboard.md).
 
+## Self-host on a closed network
+
+Build one Docker image on a connected machine with the same CPU architecture as your server:
+
+```sh
+npm ci
+npm run build:onprem
+docker build -t yellowbird:local dist/onprem
+```
+
+The image includes the dashboard, API, SQLite migrations and Linux agents for AMD64 and ARM64. [Transfer and run it offline](docs/onprem.md) with internal DNS, a trusted TLS certificate and a local administrator password. The running system needs no Cloudflare account or internet connection.
+
 ## Local preview
 
 With Node.js 24, npm, Git and Go installed, start an isolated preview:
