@@ -483,8 +483,45 @@ button.primary:hover {
   padding: 0 8px;
 }
 .delivery-form > label,
+.template-editor,
 .delivery-form > .fields {
   margin-top: 14px;
+}
+.template-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 12px 0 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.template-tools select {
+  max-width: 100%;
+  width: 165px;
+  margin: 0;
+  height: 32px;
+  font-size: 12px;
+}
+.template-editor textarea,
+.template-editor pre {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font:
+    12px/1.55 ui-monospace,
+    monospace;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.template-editor textarea {
+  resize: vertical;
+}
+.template-editor pre {
+  background: #f7f8fa;
+  max-height: 210px;
+  user-select: text;
 }
 .delivery-form label:has(input[type='checkbox']) {
   display: flex;

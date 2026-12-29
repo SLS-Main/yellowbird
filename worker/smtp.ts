@@ -15,6 +15,17 @@ const base64 = (value: string) => {
   return btoa(raw)
 }
 
+// Fold long or international subjects into RFC 2047 encoded words.
+function mailSubject(value: string) {
+  if (/^[\x20-\x7e]{1,68}$/.test(value) && !value.includes('=?')) return value
+  return (
+    value
+      .match(/.{1,10}/gu)
+      ?.map((chunk) => `=?UTF-8?B?${base64(chunk)}?=`)
+      .join('\r\n ') ?? ''
+  )
+}
+
 // Never propagate remote text: SMTP error messages can contain credentials,
 // recipients or excerpts from a message.
 export class DeliveryError extends Error {}
@@ -93,7 +104,7 @@ export async function sendMail(
       `From: Yellowbird <${from}>`,
       `To: ${to.join(', ')}`,
       `Message-ID: <${crypto.randomUUID()}@${from.split('@')[1]}>`,
-      `Subject: ${subject}`,
+      `Subject: ${mailSubject(subject)}`,
       'MIME-Version: 1.0',
       'Content-Type: text/plain; charset=UTF-8',
       'Content-Transfer-Encoding: base64',

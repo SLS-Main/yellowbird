@@ -2,8 +2,11 @@ import type { Env } from './api.ts'
 import { deliver, destination, notice, type Destination } from './delivery.ts'
 import { deliveryActions, endpointKinds, requireValue, text, type Endpoint, type Alert } from './model.ts'
 import { DeliveryError } from './smtp.ts'
+import { example, presentation, standard } from './templates.ts'
 
-type Stored = Pick<Endpoint, 'id' | 'kind' | 'revision'> & { sealed: string }
+type Stored = Pick<Endpoint, 'id' | 'kind' | 'revision' | 'format' | 'template' | 'subject'> & {
+  sealed: string
+}
 const utf8 = new TextEncoder()
 export const configured = (env: Env) => /^[a-f0-9]{64}$/i.test(env.ALERT_KEY ?? '')
 
@@ -40,7 +43,7 @@ async function unseal(env: Env, e: Stored): Promise<Destination> {
 export async function endpoints(db: D1Database): Promise<Endpoint[]> {
   const rows = await db
     .prepare(
-      `SELECT e.id,name,kind,enabled,revision,actions,last_attempt,last_error,last_sent,
+      `SELECT e.id,name,kind,enabled,revision,actions,format,template,subject,last_attempt,last_error,last_sent,
     count(CASE WHEN attempts<5 THEN 1 END) pending,count(CASE WHEN attempts>=5 THEN 1 END) failed
     FROM alert_endpoints e LEFT JOIN alert_deliveries d ON d.endpoint_id=e.id
     GROUP BY e.id ORDER BY name`,
@@ -79,7 +82,7 @@ export async function manage(
     const current = await db
       .prepare(
         `UPDATE alert_endpoints SET tested_at=? WHERE id=? AND (tested_at IS NULL OR tested_at<=?)
-       RETURNING id,kind,sealed,revision`,
+       RETURNING id,kind,sealed,revision,format,template,subject`,
       )
       .bind(now, id, now - 10000)
       .first<Stored>()
@@ -89,16 +92,19 @@ export async function manage(
       await deliver(
         await unseal(env, current),
         [
-          {
-            id: `test-${crypto.randomUUID()}`,
-            canary: 'Yellowbird',
-            location: '',
-            summary: 'Test notification',
-            priority: 'normal',
-            alert: null,
-          },
+          current.format !== 'default'
+            ? example('file_download', now, `test-${crypto.randomUUID()}`)
+            : {
+                id: `test-${crypto.randomUUID()}`,
+                canary: 'Yellowbird',
+                location: '',
+                summary: 'Test notification',
+                priority: 'normal',
+                alert: null,
+              },
         ],
         env,
+        current,
       )
     } catch (e) {
       error = failure(e)
@@ -122,6 +128,7 @@ export async function manage(
     'Invalid alert filter',
   )
   const filter = JSON.stringify([...new Set(actions)])
+  const output = body.format === undefined ? null : presentation(kind as Endpoint['kind'], body)
   const sealed =
     create || connection !== undefined
       ? await seal(env, id, destination(kind as Endpoint['kind'], connection as Record<string, unknown>))
@@ -132,12 +139,13 @@ export async function manage(
     409,
   )
   if (create) {
+    const { format, template, subject } = output ?? standard
     const result = await db
       .prepare(
-        `INSERT INTO alert_endpoints(id,name,kind,enabled,actions,sealed)
-       SELECT ?,?,?,?,?,? WHERE (SELECT count(*) FROM alert_endpoints)<12`,
+        `INSERT INTO alert_endpoints(id,name,kind,enabled,actions,sealed,format,template,subject)
+       SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM alert_endpoints)<12`,
       )
-      .bind(id, name, kind, +enabled, filter, sealed)
+      .bind(id, name, kind, +enabled, filter, sealed, format, template, subject)
       .run()
     requireValue(result.meta.changes, 'Up to 12 destinations are supported', 409)
   } else {
@@ -145,10 +153,25 @@ export async function manage(
     const result = await db
       .prepare(
         `UPDATE alert_endpoints SET name=?,enabled=?,actions=?,sealed=coalesce(?,sealed),
+      format=coalesce(?,format),template=coalesce(?,template),subject=coalesce(?,subject),
       last_attempt=CASE WHEN ? IS NULL THEN last_attempt END,last_sent=CASE WHEN ? IS NULL THEN last_sent END,
       last_error=CASE WHEN ? IS NULL THEN last_error END,revision=revision+1 WHERE id=? AND revision=? AND kind=?`,
       )
-      .bind(name, +enabled, filter, sealed, sealed, sealed, sealed, id, revision, kind)
+      .bind(
+        name,
+        +enabled,
+        filter,
+        sealed,
+        output?.format ?? null,
+        output?.template ?? null,
+        output?.subject ?? null,
+        sealed,
+        sealed,
+        sealed,
+        id,
+        revision,
+        kind,
+      )
       .run()
     requireValue(result.meta.changes, 'Destination changed. Refresh and try again.', 409)
   }
@@ -188,7 +211,7 @@ export async function dispatch(env: Env) {
     SELECT d.rowid FROM alert_deliveries d JOIN alert_endpoints e ON e.id=d.endpoint_id
     WHERE attempts<5 AND due<=? AND enabled=1 ORDER BY due,d.rowid LIMIT 16)`,
     )
-    .bind(lease, now + 180000, now)
+    .bind(lease, now + 240000, now)
     .run()
   if (!meta.changes) return
   const [jobs, settings] = await db.batch([
@@ -202,21 +225,21 @@ export async function dispatch(env: Env) {
       .bind(lease),
     db
       .prepare(
-        `SELECT id,kind,revision,sealed FROM alert_endpoints WHERE enabled=1 AND id IN
+        `SELECT id,kind,revision,sealed,format,template,subject FROM alert_endpoints WHERE enabled=1 AND id IN
       (SELECT endpoint_id FROM alert_deliveries WHERE lease=?)`,
       )
       .bind(lease),
   ])
   const work = (settings.results as Stored[]).map((endpoint) => async () => {
     const rows = (jobs.results as Job[]).filter((j) => j.endpoint_id === endpoint.id)
-    const separate = ['webhook', 'pagerduty'].includes(endpoint.kind)
+    const separate = ['webhook', 'pagerduty'].includes(endpoint.kind) || !!endpoint.subject
     const groups = separate ? rows.map((j) => [j]) : [rows]
     let dest: Destination | undefined
     for (const group of groups) {
       let error = null
       try {
         dest ??= await unseal(env, endpoint)
-        await deliver(dest, group.map(format), env)
+        await deliver(dest, group.map(format), env, endpoint)
       } catch (e) {
         error = failure(e)
       }

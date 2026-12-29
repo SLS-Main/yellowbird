@@ -20,6 +20,7 @@ import {
 } from '../worker/model'
 import { ago, request } from './api'
 import type { Modal } from './dialogs'
+import { AlertTemplate } from './template'
 
 const icons = {
   smtp: Mail,
@@ -103,6 +104,7 @@ export function Destinations({
                   </h2>
                   <p>
                     {endpointKinds[e.kind]} ·{' '}
+                    {e.format === 'json' ? 'SIEM JSON · ' : e.format === 'text' ? 'Custom text · ' : ''}
                     {e.actions.length === 0
                       ? 'All alerts'
                       : e.actions.length <= 2
@@ -261,10 +263,13 @@ export function DestinationForm({
           const actions = selected ? fields.getAll('action') : []
           if (selected && !actions.length) throw Error('Choose at least one action or select All alerts.')
           fields.delete('action')
-          const { name, enabled, ...connection } = Object.fromEntries(fields)
+          const { name, enabled, format, template, subject, ...connection } = Object.fromEntries(fields)
           await request(endpoint ? `endpoints/${endpoint.id}` : 'endpoints', endpoint ? 'PUT' : 'POST', {
             name,
             kind,
+            format,
+            template,
+            subject,
             enabled: !!enabled,
             actions,
             revision: endpoint?.revision,
@@ -342,6 +347,7 @@ export function DestinationForm({
             ))}
         </div>
       )}
+      <AlertTemplate key={`template-${kind}`} kind={kind} endpoint={endpoint} />
       <label>
         <input type="checkbox" name="enabled" defaultChecked={endpoint?.enabled ?? true} /> Enable delivery
       </label>

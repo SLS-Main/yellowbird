@@ -1,5 +1,46 @@
 import { test, expect } from '@playwright/test'
 
+test('edit text around variables, preview examples and save a SIEM webhook', async ({ page }) => {
+  await page.goto('/#Destinations')
+  await page.getByRole('button', { name: /HTTPS webhook/ }).click()
+  const dialog = page.getByRole('dialog')
+  const name = `siem-${Date.now()}`
+  await dialog.getByLabel('Destination name').fill(name)
+  await dialog.getByLabel('Webhook URL').fill('https://receiver.example.test/events')
+  await dialog.getByLabel('Enable delivery').uncheck()
+  const format = dialog.getByRole('combobox', { name: 'Alert format' })
+  await format.selectOption('text')
+  const template = dialog.getByLabel('Message template')
+  const preview = dialog.getByLabel('Message preview')
+  await expect(template).toHaveValue('{{message}}')
+  await template.fill('Investigate  now')
+  await template.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(12, 12))
+  await dialog.getByLabel('Insert variable').selectOption('canary')
+  await expect(preview).toHaveText('Investigate files-01 now')
+  await template.fill('Source {{invalid}}')
+  await expect(dialog.getByRole('alert')).toContainText('Unknown variable')
+  await template.fill('From {{source}} to {{scan_targets}}')
+  await dialog.getByLabel('Sample alert').selectOption('port_scan')
+  await expect(preview).toContainText('From 192.0.2.10 to ssh:22, http:80')
+  await format.selectOption('json')
+  await template.fill('SOC: {{summary}} on {{canary}}')
+  const sample = JSON.parse(await preview.innerText())
+  expect(sample.action).toBe('port_scan')
+  expect(sample.message).toBe('SOC: reconnaissance detected on files-01')
+  await dialog.getByText('Save destination').click()
+  const row = page.getByRole('article').filter({ hasText: name })
+  await expect(row).toContainText('SIEM JSON')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await row.getByText('Edit').click()
+  await expect(format).toHaveValue('json')
+  await expect(template).toHaveValue('SOC: {{summary}} on {{canary}}')
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+  await dialog.getByText('Cancel').click()
+  await row.getByLabel(`Delete ${name}`).click()
+  await dialog.getByRole('button', { name: 'Delete destination' }).click()
+  await expect(row).toHaveCount(0)
+})
+
 test('configure, filter, test and remove a destination without exposing its credentials', async ({
   page,
 }) => {
@@ -10,6 +51,7 @@ test('configure, filter, test and remove a destination without exposing its cred
   await expect(dialog.getByLabel('SMTP host')).toBeVisible()
   await dialog.getByLabel('Transport').selectOption('587')
   await dialog.getByRole('combobox', { name: 'Type' }).selectOption('webhook')
+  await expect(dialog.getByLabel('SMTP host')).toHaveCount(0)
   const name = `ops-${Date.now()}`
   await dialog.getByLabel('Destination name').fill(name)
   await dialog.getByLabel('Webhook URL').fill('https://receiver.example.test/private-path')

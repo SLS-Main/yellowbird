@@ -18,7 +18,12 @@ export const deliveryActions: Record<string, string> = {
   offline: 'canary offline',
   network_discovery: 'network discovery detected',
 }
-export type Endpoint = {
+export type Presentation = {
+  format: 'default' | 'text' | 'json'
+  template: string
+  subject: string
+}
+export type Endpoint = Presentation & {
   id: string
   name: string
   kind: EndpointKind

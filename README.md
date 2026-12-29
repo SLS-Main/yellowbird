@@ -26,7 +26,7 @@ Choose [Advanced](docs/dashboard.md#advanced-service-settings) to set a decoy ho
 
 For an existing agent, choose **Canaries → select the canary → Upgrade agent**. Paste the command into Bash on that server over SSH. The [in-place upgrade](docs/dashboard.md#upgrade-an-enrolled-canary) keeps the current identity, configuration and queued events. Installation and upgrades start `canary.service` and enable it at boot.
 
-Use **Destinations** to route fleet alerts to SMTP email, HTTPS webhooks, Slack, Microsoft Teams, Discord or PagerDuty. Choose which actions to send, test the connection and monitor delivery. See [alert destinations](docs/dashboard.md#alert-destinations) for encryption and local hostname approval.
+Use **Destinations** to route fleet alerts to SMTP email, HTTPS webhooks, Slack, Microsoft Teams, Discord or PagerDuty. Choose which actions to send, [customize the message or send SIEM JSON](docs/dashboard.md#message-templates-and-siem-json), test the connection and monitor delivery. See [alert destinations](docs/dashboard.md#alert-destinations) for setup.
 
 ## Current capabilities
 

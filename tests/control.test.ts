@@ -309,6 +309,7 @@ function database() {
   db.exec(readFileSync('migrations/0004_scan_detection.sql', 'utf8'))
   db.exec(readFileSync('migrations/0005_icmp.sql', 'utf8'))
   db.exec(readFileSync('migrations/0006_alert_endpoints.sql', 'utf8'))
+  db.exec(readFileSync('migrations/0007_alert_templates.sql', 'utf8'))
   return db
 }
 

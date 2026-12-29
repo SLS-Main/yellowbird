@@ -4,7 +4,8 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { readFileSync, readdirSync } from 'node:fs'
 import { admin, consume, type Env, type EventMessage } from '../worker/api.ts'
 import { dispatch, endpoints } from '../worker/endpoints.ts'
-import { destination, deliver, httpPayload, notice, message } from '../worker/delivery.ts'
+import { destination, deliver, httpPayload, notice } from '../worker/delivery.ts'
+import { message, example, presentation, bodyText, subjectText } from '../worker/templates.ts'
 import { sendMail, type MailSettings } from '../worker/smtp.ts'
 import { respond } from '../worker/index.ts'
 import type { Alert } from '../worker/model.ts'
@@ -62,6 +63,90 @@ function setup() {
 
 const settings = { name: 'Ops', kind: 'webhook', actions: ['offline'], enabled: true }
 const connection = { url: 'https://alerts.example.org/hook-secret', bearer: 'private-token' }
+test('templates wrap existing messages, preserve literal values and validate variables', () => {
+  const n = example('port_scan')
+  n.location = 'HQ {{source}}'
+  n.alert!.scan!.ping_before_scan_ms = 0
+  const p = presentation('smtp', {
+    format: 'text',
+    template: 'Investigate:\n{{message}}\nPing: {{ ping_before_scan_ms }} ms {{decoy_path}}',
+    subject: '[{{priority}}] {{canary}} · {{location}}',
+  })
+  assert.equal(bodyText(n, p), `Investigate:\n${message(n)}\nPing: 0 ms `)
+  assert.equal(subjectText(n, p), '[high] files-01 · HQ {{source}}')
+  for (const template of [
+    '',
+    '  ',
+    '{{token}}',
+    '{{constructor}}',
+    '{{source',
+    '{{alert.id}}',
+    'a'.repeat(2049),
+  ])
+    assert.throws(() => presentation('webhook', { format: 'text', template }))
+  assert.throws(() => presentation('smtp', { ...p, subject: 'Test\nCc: x' }))
+  assert.throws(() => presentation('slack', { format: 'json' }))
+  const custom = presentation('slack', {
+    format: 'text',
+    template: 'Attention: {{protocol}} {{summary}} from {{source}}',
+  })
+  for (const kind of ['slack', 'discord', 'teams', 'pagerduty'] as const) {
+    const payload = httpPayload(
+      kind === 'pagerduty' ? { kind, key: 'key' } : { kind, url: '', bearer: '' },
+      [n],
+      custom,
+    )
+    assert.match(JSON.stringify(payload), /Attention: TCP reconnaissance detected from 192.0.2.10/)
+  }
+})
+
+test('saved formats deliver plain text and one structured JSON alert per event with credentials unchanged', async (t) => {
+  const { sql, env, call } = setup()
+  t.after(() => sql.close())
+  const received: { body: string; headers: Headers }[] = []
+  t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+    received.push({ body: String(init.body), headers: new Headers(init.headers) })
+    return new Response(null, { status: 204 })
+  })
+  const draft = { ...settings, actions: [], format: 'text', template: 'On {{canary}}: {{summary}}' }
+  const res = await call('POST', '', { ...draft, connection })
+  const { id } = (await res.json()) as { id: string }
+  const path = '/' + id
+  sql.exec('UPDATE canaries SET offline_since=2')
+  await dispatch(env)
+  assert.equal(received[0].body, 'On web: canary offline')
+  assert.equal(received[0].headers.get('Content-Type'), 'text/plain; charset=utf-8')
+  assert.equal((await call('PUT', path, { ...draft, revision: 1, template: '{{typo}}' })).status, 400)
+  const template = 'Review "{{decoy_path}}"\nSize: {{file_size}}'
+  sql.exec(`INSERT INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,file_size)
+    VALUES('a','event1','smb','file_download','192.0.2.10','192.0.2.20',5,6,'/a.csv',0)`)
+  assert.equal((await call('PUT', path, { ...draft, revision: 1, format: 'json', template })).status, 200)
+  assert.equal((await endpoints(env.DB))[0].template, template)
+  await dispatch(env)
+  const { headers, body } = received[1]
+  assert.equal(headers.get('Content-Type'), 'application/json')
+  assert.equal(headers.get('Authorization'), 'Bearer private-token')
+  const data = JSON.parse(body)
+  assert.equal(data.id, 'event1')
+  assert.equal(data.delivery_id, headers.get('Idempotency-Key'))
+  assert.equal(data.agent_id, 'a')
+  assert.equal(data.action, 'file_download')
+  assert.equal(data.event, 'yellowbird.alert')
+  assert.equal(data.file_size, 0)
+  assert.equal(data.message, 'Review "/a.csv"\nSize: 0')
+  assert.doesNotMatch(body, /acknowledged|private-token|sealed|endpoint_id|lease/)
+  assert.equal((await call('POST', path + '/test')).status, 200)
+  assert.equal(JSON.parse(received[2].body).event, 'yellowbird.test')
+  assert.equal(JSON.parse(received[2].body).action, 'file_download')
+  assert.equal(
+    (await call('PUT', path, { ...draft, format: 'json', template: '', revision: 2 })).status,
+    200,
+  )
+  sql.exec('UPDATE canaries SET offline_since=NULL; UPDATE canaries SET offline_since=3')
+  await dispatch(env)
+  assert.equal(JSON.parse(received[3].body).message, undefined)
+})
+
 test('managed deliveries are sealed, filtered, deduplicated, leased and retried with a stable id', async (t) => {
   const { sql, env, call } = setup()
   t.after(() => sql.close())

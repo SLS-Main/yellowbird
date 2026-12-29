@@ -1,18 +1,18 @@
-import { deliveryActions, requireValue, text, type Alert, type EndpointKind } from './model.ts'
+import {
+  deliveryActions,
+  requireValue,
+  text,
+  type Alert,
+  type EndpointKind,
+  type Presentation,
+} from './model.ts'
+import { bodyText, subjectText, standard, jsonAlert, type Notice } from './templates.ts'
 import { DeliveryError, sendMail, type MailSettings } from './smtp.ts'
 
 export type Destination =
   | { kind: 'smtp'; mail: MailSettings }
   | { kind: 'pagerduty'; key: string }
   | { kind: 'slack' | 'teams' | 'discord' | 'webhook'; url: string; bearer: string }
-export type Notice = {
-  id: string
-  canary: string
-  location: string
-  summary: string
-  priority: 'high' | 'normal'
-  alert: Omit<Alert, 'acknowledged_by' | 'acknowledged_at'> | null
-}
 
 function hostname(value: unknown) {
   const host = text(value, 253, 'hostname').toLowerCase()
@@ -107,53 +107,22 @@ export function notice(a: Alert, canary: string, location: string, affected: str
   }
 }
 
-export function message(n: Notice) {
-  const a = n.alert
-  const lines = [
-    `${n.priority === 'high' ? 'HIGH · ' : ''}${n.canary}${n.location ? ` (${n.location})` : ''} · ${n.summary}`,
-  ]
-  if (a) {
-    lines.push(
-      [a.protocol.toUpperCase(), a.source, a.destination && `→ ${a.destination}`].filter(Boolean).join(' '),
-    )
-    if (a.scan) {
-      lines.push(
-        a.scan.targets.map((t) => `${t.protocol}:${t.port}`).join(', '),
-        `${a.scan.duration_ms} ms · accepted on ${a.scan.connected} ports`,
-      )
-      if (a.scan.ping_before_scan_ms != null)
-        lines.push(`Ping ${a.scan.ping_before_scan_ms} ms before scan`)
-    }
-    if (a.icmp) lines.push(`ICMP type ${a.icmp.type} · ${a.icmp.count} requests · ${a.icmp.duration_ms} ms`)
-    lines.push(
-      [
-        a.decoy_hostname,
-        a.share_name,
-        a.decoy_path,
-        a.file_size != null ? `${a.file_size} bytes` : '',
-        a.http_method,
-        a.http_status,
-      ]
-        .filter(Boolean)
-        .join(' · '),
-    )
-    lines.push(new Date(a.occurred_at).toISOString())
-  }
-  return lines.filter(Boolean).join('\n')
-}
-
-export function httpPayload(dest: Exclude<Destination, { kind: 'smtp' }>, notices: Notice[]) {
+export function httpPayload(
+  dest: Exclude<Destination, { kind: 'smtp' }>,
+  notices: Notice[],
+  p: Presentation = standard,
+) {
   const first = notices[0]
   // Keep every summary visible when several events share a chat message.
   const limit = Math.floor(
     (dest.kind === 'discord' ? 1930 : dest.kind === 'slack' ? 2900 : 8000) / notices.length,
   )
   const body = notices
-    .map(message)
+    .map((n) => deliveryText(n, p))
     .map((s) => (s.length > limit ? s.slice(0, limit - 1) + '…' : s))
     .join('\n\n')
   const heading = `Yellowbird · ${notices.length === 1 ? 'Alert' : `${notices.length} alerts`}`
-  const content = `${heading}\n${body}`
+  const content = p.format === 'text' ? body : `${heading}\n${body}`
   switch (dest.kind) {
     case 'webhook':
       return { event: first.alert ? 'yellowbird.alert' : 'yellowbird.test', ...first }
@@ -189,7 +158,10 @@ export function httpPayload(dest: Exclude<Destination, { kind: 'smtp' }>, notice
         event_action: 'trigger',
         dedup_key: first.id,
         payload: {
-          summary: `Yellowbird · ${first.summary} · ${first.canary}`.slice(0, 512),
+          summary: (p.format === 'text' ? body : `Yellowbird · ${first.summary} · ${first.canary}`).slice(
+            0,
+            512,
+          ),
           source: first.canary.slice(0, 255),
           severity: first.priority === 'high' ? 'critical' : 'warning',
           custom_details: first,
@@ -198,10 +170,15 @@ export function httpPayload(dest: Exclude<Destination, { kind: 'smtp' }>, notice
   }
 }
 
+function deliveryText(n: Notice, p: Presentation) {
+  return (n.test && p.format === 'text' ? '[TEST] ' : '') + bodyText(n, p)
+}
+
 export async function deliver(
   dest: Destination,
   notices: Notice[],
   env: { LOCAL_PREVIEW?: string; ALERT_HOSTS?: string },
+  p: Presentation = standard,
 ) {
   // Local development can access the host LAN. Require explicit operator
   // approval before making network connections to arbitrary destinations.
@@ -218,10 +195,16 @@ export async function deliver(
     throw new DeliveryError('Destination host is not approved in ALERT_HOSTS')
   }
   if (dest.kind === 'smtp') {
-    const subject = notices[0].alert
-      ? `Yellowbird: ${notices.some((n) => n.priority === 'high') ? 'HIGH - ' : ''}${notices.length === 1 ? notices[0].summary : `${notices.length} alerts`}`
-      : 'Yellowbird: test notification'
-    return sendMail(dest.mail, subject, notices.map(message).join('\n\n'))
+    const subject =
+      notices[0].alert && !notices[0].test
+        ? `Yellowbird: ${notices.some((n) => n.priority === 'high') ? 'HIGH - ' : ''}${notices.length === 1 ? notices[0].summary : `${notices.length} alerts`}`
+        : 'Yellowbird: test notification'
+    const customized = subjectText(notices[0], p)
+    return sendMail(
+      dest.mail,
+      customized ? (notices[0].test ? '[TEST] ' : '') + customized : subject,
+      notices.map((n) => deliveryText(n, p)).join('\n\n'),
+    )
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (dest.kind === 'webhook') {
@@ -229,12 +212,19 @@ export async function deliver(
     headers['Idempotency-Key'] = notices[0].id
   }
   const url = dest.kind === 'pagerduty' ? 'https://events.pagerduty.com/v2/enqueue' : dest.url
+  let body: string
+  if (dest.kind === 'webhook' && p.format === 'text') {
+    headers['Content-Type'] = 'text/plain; charset=utf-8'
+    body = deliveryText(notices[0], p)
+  } else if (dest.kind === 'webhook' && p.format === 'json') {
+    body = JSON.stringify(jsonAlert(notices[0], p))
+  } else body = JSON.stringify(httpPayload(dest, notices, p))
   const response = await fetch(url, {
     method: 'POST',
     headers,
     redirect: 'manual',
     signal: AbortSignal.timeout(10000),
-    body: JSON.stringify(httpPayload(dest, notices)),
+    body,
   })
   await response.body?.cancel().catch(() => {})
   if (!response.ok) throw new DeliveryError(`Delivery rejected (HTTP ${response.status})`)

@@ -93,7 +93,7 @@ The scheduled handler runs every minute; after two minutes without a heartbeat i
 
 ### Alert destinations
 
-**Production setup.** Apply migrations through `0006_alert_endpoints.sql` and deploy the matching Worker. For the first setup, generate a random 32-byte key with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
+**Production setup.** Apply migrations through `0007_alert_templates.sql` and deploy the matching Worker. For the first setup, generate a random 32-byte key with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
 
 ```sh
 npx wrangler secret put ALERT_KEY -c wrangler.deploy.jsonc
@@ -114,17 +114,33 @@ Approve only trusted receivers. Anyone with access to the unauthenticated previe
 | Provider | Connection |
 | --- | --- |
 | Email (SMTP) | Public server hostname, TLS on port 465 or required STARTTLS on 587, username and password or app password (AUTH PLAIN or LOGIN), authorized sender and up to ten comma-separated recipients. Recipients appear together in the To header. |
-| HTTPS webhook | HTTPS URL on port 443 and optional bearer token. Accept JSON POSTs and return a 2xx status directly. Redirects are rejected. |
+| HTTPS webhook | HTTPS URL on port 443 and optional bearer token. Accept JSON or plain text POSTs according to the chosen format and return a 2xx status directly. Redirects are rejected. |
 | Slack | Incoming webhook URL for the target channel. |
 | Microsoft Teams | Workflow webhook URL that accepts an Adaptive Card message via POST. |
 | Discord | Channel webhook URL. Automatic mentions are disabled. |
 | PagerDuty | Events API v2 integration routing key for `events.pagerduty.com`. **Tests trigger real incidents.** Scans use critical severity, other events use warning. Resolve incidents in PagerDuty. |
 
-Each generic webhook receives `event` (`yellowbird.alert` or `yellowbird.test`), `id`, `canary`, `location`, `summary`, `priority` and `alert`. The nested alert contains dashboard event fields including timestamps in milliseconds, source, destination and relevant file, scan or ICMP details. Tests set `alert` to `null`. Deduplicate retries by the `Idempotency-Key` header, which matches `id`. PagerDuty uses the same identifier as its deduplication key. Email and chat deliveries can group several alerts; long chat messages may abbreviate details.
+By default, generic webhooks receive `event` (`yellowbird.alert` or `yellowbird.test`), `id`, `canary`, `location`, `summary`, `priority` and `alert`. The nested alert contains dashboard event fields including timestamps in milliseconds, source, destination and relevant file, scan or ICMP details. Default tests set `alert` to `null`. Deduplicate retries by the `Idempotency-Key` header, which matches the default format’s `id`. PagerDuty uses the same identifier as its deduplication key. Email and chat deliveries can group several alerts; long chat messages may abbreviate details.
 
 Deliveries are queued with the first insertion of each matching alert, including centrally detected outages and network discovery. Changes to an existing discovery group do not send another notification. Delivery failures retry after approximately 1, 2, 4 and 8 minutes; the fifth failure stops retries. A provider may receive a duplicate if it accepted a message before the worker lost the response. **Destinations** shows the last success, recent error and queued and failed counts. Tests are sent immediately, once per ten seconds per destination, and update the same status. Acceptance confirms the receiver handled the request; verify downstream processing separately.
 
 Pausing skips new alerts and holds existing queued deliveries. Filter edits affect future alerts. Replacing connection settings or deleting a destination clears its outstanding work; in-flight requests may finish. Deleting a canary or expiring an alert also removes associated delivery records. Only the control plane needs these credentials. Existing managed agents require no update.
+
+#### Message templates and SIEM JSON
+
+Open **Destinations → Edit → Alert format**. Existing destinations keep their default output. Select **Custom text** and type around `{{message}}` to keep the complete built-in message, or replace it with individual variables. **Insert variable** adds a field at the cursor. Change the sample alert to preview different events without sending anything.
+
+```text
+Security team: {{canary}} in {{location}} reported {{summary}}.
+Source: {{source}} → {{destination}} over {{protocol}}
+Investigate by {{delivery_id}}. See the on-call runbook for next steps.
+```
+
+Variables include `{{priority}}`, `{{action}}`, `{{agent_id}}`, `{{alert_id}}`, `{{occurred_at}}` and `{{received_at}}` (UTC). The picker also lists file, HTTP, scan and ICMP fields. Unavailable fields expand to empty text; an entirely blank result falls back to the default message. Templates are visible to other dashboard users. Saving a new template applies it to subsequent attempts, including queued alerts, without changing credentials.
+
+Custom text uses plain text for email and generic webhooks, the native message format for chat, and the incident summary for PagerDuty. Email supports an optional subject template; using one sends a separate email for each alert. **Send test** uses an example file download for custom formats, marked `[TEST]` in text.
+
+For an HTTPS webhook, choose **JSON alert (SIEM)** to receive one `application/json` POST per alert. The alert fields appear at the top level, including the original `id`, `agent_id`, `action`, `protocol`, `source`, `destination` and Unix millisecond timestamps. `scan` and `icmp` retain their structured values. Additional fields include `canary`, `location`, `summary`, `priority`, `event` and `delivery_id` (the `Idempotency-Key`). Filter out `event: yellowbird.test` for test deliveries. Leave the template empty for structured fields alone, or enter a template to include a JSON-escaped `message` string.
 
 ### Port scans
 
@@ -151,7 +167,7 @@ See [ICMP detection](standalone-configuration.md#icmp-detection) for protocol sc
 - **Alerts**: file and directory events include the configured virtual path when it still exists in the current revision. The dashboard omits unknown names and file contents from alerts.
 - **HTTP and HTTPS**: customize the server header, page title, message and status. HTTPS can use a separate certificate hostname. SSH and FTP preview their greeting. MySQL and MS SQL advertise configurable versions; RDP can report a TLS or NLA requirement. These database and RDP exchanges have no hostname field.
 
-When upgrading, apply D1 migrations through `0006_alert_endpoints.sql`, deploy the Worker, then upgrade the Linux agents. For SYN and ICMP monitoring, check the [service capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` after unit changes and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Upgrade agents before changing ICMP defaults because older agents reject unfamiliar configuration fields. Check the reported revision and coverage after the next heartbeat.
+When upgrading, apply D1 migrations through `0007_alert_templates.sql`, deploy the Worker, then upgrade the Linux agents. For SYN and ICMP monitoring, check the [service capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` after unit changes and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Upgrade agents before changing ICMP defaults because older agents reject unfamiliar configuration fields. Check the reported revision and coverage after the next heartbeat.
 
 ## LAN preview
 
