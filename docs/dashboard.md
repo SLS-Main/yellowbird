@@ -65,7 +65,7 @@ Confirm the console requires login, the agent hostname denies `/api/dashboard`, 
 
 ## Operator workflow
 
-Use a dedicated, fresh Linux x86_64 or ARM64 host running systemd. Install Bash, sudo, curl, CA certificates, coreutils, getent and useradd. The generated command refuses to overwrite existing Canary files or users. It creates a dedicated service account, writes a root-owned configuration accessible to the service group, installs the unit, and enables it at boot. The unit grants `CAP_NET_BIND_SERVICE` and `CAP_NET_RAW` for low ports and SYN monitoring. The token can remain in shell history or clipboard history; use a private terminal and clear it after enrollment.
+Use a dedicated, fresh Linux x86_64 or ARM64 host running systemd. Install Bash, sudo, curl, CA certificates, coreutils, getent and useradd. The generated command refuses to overwrite existing Canary files or users. It creates a dedicated service account, writes a root-owned configuration accessible to the service group, installs the unit, and enables it at boot. The unit grants `CAP_NET_BIND_SERVICE` and `CAP_NET_RAW` for low ports, SYN and ICMP monitoring. The token can remain in shell history or clipboard history; use a private terminal and clear it after enrollment.
 
 In **Canaries**, choose a row to inspect status, issue a new token for a pending installation, edit service bindings or remove the canary. Pending tokens expire after 15 minutes. Tokens and agent credentials are stored as hashes. An interrupted installation after exchange needs a new canary registration; inspect any partially installed files before retrying.
 
@@ -85,6 +85,16 @@ Choose a canary and check **Scan detection** for its last reported coverage. **T
 
 In **Alerts**, select **Port scan detected** to see high-priority summaries. Two distinct decoy ports contacted by one source on one destination IP within 10 seconds trigger a summary. Open it to review ports, services, duration and how many ports accepted connections. **Unconfirmed SYN probe** identifies an isolated attempt that did not result in an accepted connection within three seconds. See [TCP scan detection](standalone-configuration.md#tcp-scan-detection) for grouping and limitations.
 
+### ICMP detection
+
+In **Edit → Advanced**, use **Detect ICMP requests** to enable or disable monitoring across all local addresses. The default is on. Set the probe threshold and grouping window, or exclude specific trusted monitoring IPs. These settings survive a switch to Simple mode. Open the canary details to check actual IPv4 and IPv6 coverage after the next heartbeat.
+
+- **Ping detected** groups echoes below the threshold. **ICMP probing detected** means at least three echo requests in ten seconds by default. **Unusual ICMP activity** covers IPv4 timestamp and address mask requests. Open a summary for its IPs, type, count and duration.
+- **Reconnaissance detected** identifies a high-priority TCP scan preceded by a ping within one minute. These summaries also appear under **Port scan detected**.
+- **Network discovery detected** groups echo summaries from the same source IP across two or more canaries within one minute, using the first request time of each summary. The dashboard shows the affected canaries, combined request count and time between first pings. A group lists up to 256 canaries. Keep agent clocks synchronized. Spoofed IPs, shared gateways and overlapping private networks can link unrelated requests.
+
+See [ICMP detection](standalone-configuration.md#icmp-detection) for protocol scope, cooldown and webhook routing.
+
 ### Advanced service settings
 
 **Add canary** and **Edit** start in **Simple** mode. Choose **Advanced** to set the shared decoy hostname and customize each enabled service. Switching modes preserves your changes. Review each enabled tab before saving. Removing a service and saving removes its configuration.
@@ -94,7 +104,7 @@ In **Alerts**, select **Port scan detected** to see high-priority summaries. Two
 - **Alerts**: file and directory events include the configured virtual path when it still exists in the current revision. The dashboard omits unknown names and file contents from alerts.
 - **HTTP and HTTPS**: customize the server header, page title, message and status. HTTPS can use a separate certificate hostname. SSH and FTP preview their greeting. MySQL and MS SQL advertise configurable versions; RDP can report a TLS or NLA requirement. These database and RDP exchanges have no hostname field.
 
-When upgrading, apply D1 migrations through `0004_scan_detection.sql`, deploy the Worker, then upgrade the Linux agents. For SYN monitoring, update existing service units with the [new capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Check the reported revision and scan coverage after the next heartbeat.
+When upgrading, apply D1 migrations through `0005_icmp.sql`, deploy the Worker, then upgrade the Linux agents. For SYN and ICMP monitoring, check the [service capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` after unit changes and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Upgrade agents before changing ICMP defaults because older agents reject unfamiliar configuration fields. Check the reported revision and coverage after the next heartbeat.
 
 ## LAN preview
 

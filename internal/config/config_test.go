@@ -26,6 +26,23 @@ func TestBootstrapLimits(t *testing.T) {
 	}
 }
 
+func TestICMPPolicy(t *testing.T) {
+	base, err := Parse([]byte(`{"agent":{"id":"lab"},"icmp":{"enabled":false,"trusted_ips":["192.0.2.1"]}}`))
+	if err != nil || base.ICMP.Threshold != 3 || base.ICMP.WindowSeconds != 10 {
+		t.Fatal(base.ICMP, err)
+	}
+	const remote = `{"version":1,"revision":"2","services":[],"icmp":%s}`
+	for _, invalid := range []string{`{"threshold":1}`, `{"threshold":1001}`, `{"window_seconds":0}`, `{"window_seconds":61}`, `{"trusted_ips":["host"]}`, `{"trusted_ips":["fe80::1%eth0"]}`} {
+		if _, _, err := ParseRemote([]byte(fmt.Sprintf(remote, invalid)), base); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+	cfg, _, err := ParseRemote([]byte(fmt.Sprintf(remote, `{"enabled":true,"threshold":5,"window_seconds":4,"trusted_ips":["2001:db8::1"]}`)), base)
+	if err != nil || cfg.ICMP.IsEnabled() || base.ICMP.IsEnabled() || cfg.ICMP.Threshold != 5 || cfg.ICMP.WindowSeconds != 4 || len(cfg.ICMP.TrustedIPs) != 2 {
+		t.Fatal(cfg.ICMP, err)
+	}
+}
+
 func TestInvalidEndpointsAndPorts(t *testing.T) {
 	for _, endpoint := range []string{"http://localhost", "https://", "https://user:pass@local", "https://host#fragment", "https://host:70000", "https://host?a=b"} {
 		body := fmt.Sprintf(`{"agent":{"id":"lab"},"orchestrator":{"url":%q,"token":"abc"}}`, endpoint)

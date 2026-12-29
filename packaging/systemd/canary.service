@@ -14,7 +14,7 @@ UMask=0077
 ExecStart=/usr/local/bin/canary -config /etc/canary/config.json
 Restart=on-failure
 RestartSec=5s
-# NET_RAW permits the passive Linux SYN monitor. Remove it from both lines
+# NET_RAW permits passive SYN and ICMP monitoring. Remove it from both lines
 # for accepted-connection correlation only.
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW

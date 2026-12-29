@@ -55,6 +55,7 @@ with socket.socket() as sock, socket.socket() as ftp_sock:
 
 draft = {"name": "test-" + uuid.uuid4().hex, "location": "lab", "bind_ip": "127.0.0.1",
          "hostname": "storage.example.test",
+         "icmp": {"enabled": True, "threshold": 4, "window_seconds": 5, "trusted_ips": ["192.0.2.33", "2001:db8::1"]},
          "services": [{"type": "http", "port": port, "banner": "before"},
                       {"type": "ftp", "port": ftp_port, "hostname": "archive.example.test",
                        "files": [{"path": "Reports/April.csv", "content": "qty\n24\n"}]}]}
@@ -77,6 +78,8 @@ def delivered():
     item = next(c for c in snapshot["canaries"] if c["id"] == key)
     if item["last_seen"] and item["applied_revision"] == "2":
         assert item["scan_coverage"] in ("connect", "syn", "syn4", "syn6")
+        assert item["icmp_coverage"] in ("unavailable", "dual", "ipv4", "ipv6")
+        assert item["icmp"] == draft["icmp"]
         alerts = [a for a in snapshot["alerts"] if a["agent_id"] == key]
         scans = [a for a in alerts if a["action"] == "port_scan"]
         if not scans:
@@ -115,6 +118,7 @@ try:
     call("/v1/enroll", "POST", token=token, expected=401)
     token = re.search(r"yb_[a-f0-9]{64}", replacement["command"])[0]
     config = call("/v1/enroll", "POST", token=token)
+    assert call(f"/v1/agents/{key}/configuration", token=config["orchestrator"]["token"])["icmp"] == draft["icmp"]
     call("/v1/enroll", "POST", token=token, expected=401)
     call("/v1/agents/another/configuration", token=config["orchestrator"]["token"], expected=401)
     with tempfile.TemporaryDirectory() as d:

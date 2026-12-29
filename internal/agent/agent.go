@@ -94,7 +94,7 @@ func (a *Agent) Run(parent context.Context) (err error) {
 		}
 	}
 	a.alerts.Start(ctx)
-	a.logger.Info("agent started", "id", a.bootstrap.Agent.ID, "services", len(a.current.ActiveServices()), "standalone", a.client == nil, "scan_coverage", a.scans.Coverage())
+	a.logger.Info("agent started", "id", a.bootstrap.Agent.ID, "services", len(a.current.ActiveServices()), "standalone", a.client == nil, "scan_coverage", a.scans.Coverage(), "icmp_coverage", a.scans.ICMPCoverage())
 
 	var workers sync.WaitGroup
 	if a.client != nil {
@@ -178,7 +178,7 @@ func (a *Agent) snapshot() (string, int) {
 
 func (a *Agent) sendHeartbeat(ctx context.Context) {
 	revision, count := a.snapshot()
-	if err := a.client.Heartbeat(ctx, a.version, revision, count, a.scans.Coverage()); err != nil && ctx.Err() == nil {
+	if err := a.client.Heartbeat(ctx, a.version, revision, count, a.scans.Coverage(), a.scans.ICMPCoverage()); err != nil && ctx.Err() == nil {
 		a.logger.Warn("heartbeat failed", "error", err)
 	}
 }
@@ -220,8 +220,12 @@ func (a *Agent) restore(ctx context.Context) error {
 // apply performs all fallible preparation before retiring any listeners.
 // A nil body means startup from local or already-persisted configuration.
 func (a *Agent) apply(ctx context.Context, next config.Config, revision string, body []byte) error {
-	changed := a.manager == nil || !reflect.DeepEqual(next, a.current)
-	if !changed && revision == a.revision {
+	// ICMP policy changes do not require replacing TCP listeners or draining
+	// active file transfers.
+	previous := a.current
+	previous.ICMP = next.ICMP
+	changed := a.manager == nil || !reflect.DeepEqual(next, previous)
+	if !changed && revision == a.revision && reflect.DeepEqual(next.ICMP, a.current.ICMP) {
 		return nil
 	}
 	var staged *service.Manager
@@ -241,6 +245,10 @@ func (a *Agent) apply(ctx context.Context, next config.Config, revision string, 
 			staged.Discard()
 		}
 		return err
+	}
+	// Wait for the first managed policy before observing host-wide ICMP.
+	if a.client == nil || revision != "" {
+		a.scans.ConfigureICMP(ctx, a.logger, next.ICMP)
 	}
 	if staged != nil {
 		old := a.manager
@@ -266,6 +274,6 @@ func (a *Agent) apply(ctx context.Context, next config.Config, revision string, 
 
 func (a *Agent) Status() []byte {
 	revision, count := a.snapshot()
-	b, _ := json.Marshal(map[string]any{"agent_id": a.bootstrap.Agent.ID, "revision": revision, "services": count, "scan_coverage": a.scans.Coverage()})
+	b, _ := json.Marshal(map[string]any{"agent_id": a.bootstrap.Agent.ID, "revision": revision, "services": count, "scan_coverage": a.scans.Coverage(), "icmp_coverage": a.scans.ICMPCoverage()})
 	return b
 }

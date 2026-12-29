@@ -136,6 +136,71 @@ test('high priority scan notice, targeted services and monitoring coverage', asy
     await expect(dialog).toContainText(label)
 })
 
+test('ICMP coverage, discovery and ping before a scan', async ({ page }) => {
+  await page.route('**/api/dashboard', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.canaries[0].icmp_coverage = 'dual'
+    const base = {
+      agent_id: data.canaries[0].id,
+      received_at: data.now,
+      occurred_at: data.now,
+      source: '2001:db8::7',
+      destination: '2001:db8::1',
+    }
+    data.canaries.push({ ...data.canaries[0], id: 'other', name: 'Branch canary' })
+    data.alerts = [
+      {
+        ...base,
+        id: 'discover',
+        action: 'network_discovery',
+        protocol: 'icmp',
+        icmp: { agents: [base.agent_id, 'other'], count: 5, duration_ms: 320, type: 128 },
+      },
+      {
+        ...base,
+        id: 'sweep',
+        action: 'port_scan',
+        protocol: 'tcp',
+        scan: {
+          targets: [
+            { port: 22, protocol: 'ssh' },
+            { port: 445, protocol: 'smb' },
+          ],
+          connected: 1,
+          duration_ms: 250,
+          ping_before_scan_ms: 500,
+        },
+      },
+      {
+        ...base,
+        id: 'ping',
+        action: 'ping',
+        protocol: 'icmp',
+        icmp: { type: 128, count: 1, duration_ms: 0 },
+      },
+    ]
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto('/')
+  await page.locator('tbody tr').first().click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('IPv4 and IPv6')
+  await page.keyboard.press('Escape')
+  await page.getByText('View all').click()
+  await page.getByLabel('Filter action').selectOption({ label: 'Network discovery detected' })
+  const row = page.locator('.alert-row')
+  await expect(row).toContainText('2001:db8::7')
+  await row.click()
+  for (const label of ['Branch canary', 'IPv6 echo request (128)', '320 ms'])
+    await expect(dialog).toContainText(label)
+  await page.keyboard.press('Escape')
+  await page.getByLabel('Filter action').selectOption({ label: 'Reconnaissance detected' })
+  await expect(row).toContainText('High')
+  await row.click()
+  await expect(dialog).toContainText('Ping 500 ms before the port scan')
+})
+
 test('advanced files and hostnames survive mode changes, editing and mobile layout', async ({ page }) => {
   await page.goto('/')
   const name = `reports-${Date.now()}`
@@ -146,6 +211,10 @@ test('advanced files and hostnames survive mode changes, editing and mobile layo
   await page.getByLabel('Canary name').fill(name)
   await button('Advanced').click()
   await page.getByLabel('Decoy hostname').fill('nas.example.test')
+  await expect(page.getByLabel('Detect ICMP requests')).toBeChecked()
+  await page.getByLabel('Probe threshold').fill('6')
+  await page.getByLabel('Window (seconds)').fill('8')
+  await page.getByLabel('Trusted monitoring IPs').fill('192.0.2.4, 2001:db8::1')
   await page.getByLabel('Page title').fill('Reports on {hostname}')
   await expect(dialog.locator('.page-preview')).toContainText('Reports on nas.example.test')
   await dialog.getByRole('checkbox', { name: 'FTP' }).check()
@@ -166,6 +235,9 @@ test('advanced files and hostnames survive mode changes, editing and mobile layo
   await page.setViewportSize({ width: 390, height: 844 })
   await button('Advanced').click()
   await expect(page.getByLabel('Decoy hostname')).toHaveValue('nas.example.test')
+  await expect(page.getByLabel('Probe threshold')).toHaveValue('6')
+  await expect(page.getByLabel('Window (seconds)')).toHaveValue('8')
+  await expect(page.getByLabel('Trusted monitoring IPs')).toHaveValue('192.0.2.4, 2001:db8::1')
   await expect(page.getByLabel('File contents')).toHaveValue('Monthly totals')
   await dialog.getByRole('button', { name: /^SMB/ }).click()
   await expect(page.getByLabel('Hostname override')).toHaveValue('finance.example.test')

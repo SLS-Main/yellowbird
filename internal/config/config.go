@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,12 +32,24 @@ var supportedServices = map[string]bool{
 }
 
 type Config struct {
+	ICMP         ICMPConfig         `json:"icmp"`
 	Version      int                `json:"version"`
 	Agent        AgentConfig        `json:"agent"`
 	Orchestrator OrchestratorConfig `json:"orchestrator"`
 	Alerts       AlertsConfig       `json:"alerts"`
 	Services     []ServiceConfig    `json:"services"`
 }
+
+type ICMPConfig struct {
+	Enabled       *bool        `json:"enabled,omitempty"`
+	Threshold     int          `json:"threshold"`
+	WindowSeconds int          `json:"window_seconds"`
+	TrustedIPs    []netip.Addr `json:"trusted_ips,omitempty"`
+}
+
+func (c ICMPConfig) IsEnabled() bool { return c.Enabled == nil || *c.Enabled }
+
+func defaultICMP() ICMPConfig { return ICMPConfig{Threshold: 3, WindowSeconds: 10} }
 
 type AgentConfig struct {
 	ID              string        `json:"id"`
@@ -130,6 +143,7 @@ func (c Config) ActiveServices() []ServiceConfig {
 }
 
 type RemoteConfig struct {
+	ICMP           *ICMPConfig     `json:"icmp,omitempty"`
 	Version        int             `json:"version"`
 	Revision       string          `json:"revision"`
 	CaptureBytes   *int            `json:"capture_bytes,omitempty"`
@@ -147,7 +161,7 @@ func Load(path string) (Config, error) {
 
 func Parse(b []byte) (Config, error) {
 	// Default before decoding: an explicit zero disables payload retention.
-	c := Config{Agent: AgentConfig{CaptureBytes: 512, MaxConnections: 256, MaxSpoolEvents: 10000}}
+	c := Config{ICMP: defaultICMP(), Agent: AgentConfig{CaptureBytes: 512, MaxConnections: 256, MaxSpoolEvents: 10000}}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -166,7 +180,13 @@ func ParseRemote(b []byte, base Config) (Config, string, error) {
 	if len(b) > MaxRemoteBytes {
 		return base, "", errors.New("remote configuration exceeds 1 MiB")
 	}
-	var remote RemoteConfig
+	defaults := base.ICMP
+	if defaults.Enabled != nil {
+		enabled := *defaults.Enabled
+		defaults.Enabled = &enabled
+	}
+	defaults.TrustedIPs = nil
+	remote := RemoteConfig{ICMP: &defaults}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&remote); err != nil {
@@ -192,6 +212,14 @@ func ParseRemote(b []byte, base Config) (Config, string, error) {
 	// Always use the local bootstrap as the baseline, even after a restart.
 	next := base
 	next.Services = remote.Services
+	if remote.ICMP != nil {
+		next.ICMP = *remote.ICMP
+		next.ICMP.TrustedIPs = append(next.ICMP.TrustedIPs, base.ICMP.TrustedIPs...)
+		// A locally disabled monitor cannot be activated remotely.
+		if !base.ICMP.IsEnabled() {
+			next.ICMP.Enabled = base.ICMP.Enabled
+		}
+	}
 	if remote.CaptureBytes != nil {
 		if *remote.CaptureBytes > base.Agent.CaptureBytes {
 			return base, "", errors.New("remote capture_bytes exceeds the local limit")
@@ -222,6 +250,17 @@ func requireEOF(dec *json.Decoder) error {
 }
 
 func (c *Config) setDefaultsAndValidate() error {
+	if c.ICMP.Threshold < 2 || c.ICMP.Threshold > 1000 || c.ICMP.WindowSeconds < 2 || c.ICMP.WindowSeconds > 60 {
+		return errors.New("icmp requires threshold 2–1000 and window_seconds 2–60")
+	}
+	if len(c.ICMP.TrustedIPs) > 64 {
+		return errors.New("icmp.trusted_ips accepts up to 64 addresses")
+	}
+	for _, ip := range c.ICMP.TrustedIPs {
+		if !ip.IsValid() || ip.Zone() != "" {
+			return errors.New("invalid icmp.trusted_ips address")
+		}
+	}
 	if c.Version == 0 {
 		c.Version = CurrentVersion
 	}
@@ -408,7 +447,7 @@ func validateFilter(field string, filter AlertFilter, serviceIDs map[string]bool
 		}
 	}
 	for _, protocol := range filter.Protocols {
-		if !supportedServices[protocol] && protocol != "tcp" {
+		if !supportedServices[protocol] && protocol != "tcp" && protocol != "icmp" {
 			return fmt.Errorf("%s references unsupported protocol %q", field, protocol)
 		}
 	}

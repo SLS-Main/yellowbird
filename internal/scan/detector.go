@@ -1,4 +1,4 @@
-// Package scan correlates inbound TCP SYNs and accepted decoy connections.
+// Package scan correlates ICMP requests, inbound SYNs and accepted TCP connections.
 package scan
 
 import (
@@ -39,11 +39,13 @@ type hit struct {
 }
 
 type burst struct {
+	ping               time.Time
 	ports              map[uint16]*hit
 	first, last, until time.Time
 }
 
 type Detector struct {
+	icmpMonitor
 	mu       sync.Mutex
 	agent    string
 	targets  map[netip.AddrPort]Target
@@ -154,6 +156,7 @@ func (d *Detector) observe(src, dst netip.AddrPort, accepted bool, now time.Time
 				h.remote, h.at, h.pending = src, now, !accepted
 			}
 			b.first = now
+			b.ping = d.priorPing(key, now)
 		}
 		return
 	}
@@ -161,6 +164,9 @@ func (d *Detector) observe(src, dst netip.AddrPort, accepted bool, now time.Time
 		return
 	}
 	b.ports[port] = &hit{target: target, remote: src, at: now, connected: accepted, pending: !accepted}
+	if len(b.ports) == 1 {
+		b.ping = d.priorPing(key, b.first)
+	}
 	b.last = now
 }
 
@@ -196,7 +202,7 @@ func (d *Detector) Repeated(e events.Event) bool {
 func (d *Detector) collect(now time.Time, closing bool) []events.Event {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.collectLocked(now, closing)
+	return append(d.collectLocked(now, closing), d.collectICMP(now, closing)...)
 }
 
 func (d *Detector) collectLocked(now time.Time, closing bool) []events.Event {
@@ -249,6 +255,11 @@ func (d *Detector) collectLocked(now time.Time, closing bool) []events.Event {
 			Metadata: map[string]string{"severity": "high", "scan_ports": strings.Join(numbers, ","),
 				"scan_services": strings.Join(services, ","), "scan_duration_ms": strconv.FormatInt(b.last.Sub(b.first).Milliseconds(), 10),
 				"scan_connected": strconv.Itoa(accepted)}})
+		if !b.ping.IsZero() {
+			meta := result[len(result)-1].Metadata
+			meta["ping_before_scan_ms"] = strconv.FormatInt(b.first.Sub(b.ping).Milliseconds(), 10)
+			meta["reconnaissance"] = "true"
+		}
 		b.until = now.Add(cooldown)
 	}
 	return result
@@ -279,5 +290,5 @@ func (d *Detector) Start(ctx context.Context, logger *slog.Logger, sink func(eve
 			}
 		}
 	}()
-	return func() { cancel(); wg.Wait(); emit(true) }
+	return func() { cancel(); d.stopICMP(); wg.Wait(); emit(true) }
 }

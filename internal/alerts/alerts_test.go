@@ -42,6 +42,26 @@ func TestScanNotification(t *testing.T) {
 	}
 }
 
+func TestICMPNotification(t *testing.T) {
+	var output bytes.Buffer
+	manager, err := New(config.AlertsConfig{Webhooks: []config.WebhookAlertConfig{{
+		ID: "echo", URL: "https://example.test/alert", Filter: config.AlertFilter{Protocols: []string{"icmp"}},
+	}}}, t.TempDir(), 10, slog.New(slog.NewTextHandler(&output, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	manager.Notify(events.Event{Service: "icmp", ServiceID: "icmp", Action: "icmp_probe", RemoteAddr: "2001:db8::2", LocalAddr: "2001:db8::1",
+		Metadata: map[string]string{"icmp_type": "128", "icmp_count": "3", "icmp_duration_ms": "500"}})
+	if !strings.Contains(output.String(), "ICMP probing detected from 2001:db8::2 to 2001:db8::1 type=128 requests=3 duration=500ms") || strings.Contains(output.String(), "ICMP ICMP") {
+		t.Fatal(output.String())
+	}
+	items, err := manager.webhooks[0].spool.List(10)
+	if err != nil || len(items) != 1 || items[0].Event.Metadata["icmp_count"] != "3" {
+		t.Fatal(items, err)
+	}
+}
+
 func TestDownloadAlertRouting(t *testing.T) {
 	var log bytes.Buffer
 	dir := t.TempDir()

@@ -3,7 +3,15 @@ import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
-import { configuration, validateDraft, status, type Canary, type Service } from '../worker/model.ts'
+import {
+  configuration,
+  validateDraft,
+  status,
+  validateICMP,
+  defaultICMP,
+  type Canary,
+  type Service,
+} from '../worker/model.ts'
 import { respond, route } from '../worker/index.ts'
 import { agents, alertContext, scanContext, type Env } from '../worker/api.ts'
 import actions from '../internal/events/actions.json' with { type: 'json' }
@@ -75,6 +83,31 @@ const scanMeta = {
   scan_ports: '22,445',
   scan_services: 'ssh,smb',
 }
+test('ICMP policy is optional, bounded, and canonicalizes trusted addresses', () => {
+  assert.deepEqual(validateICMP(), defaultICMP)
+  const icmp = validateICMP({
+    ...defaultICMP,
+    threshold: 5,
+    trusted_ips: ['2001:db8::1', '2001:DB8:0::1', '192.0.2.1'],
+  })
+  assert.deepEqual(icmp.trusted_ips, ['2001:db8::1', '192.0.2.1'])
+  const c = { services: [], revision: 1 } as unknown as Canary
+  assert.equal(configuration({ ...c, icmp: defaultICMP }).icmp, undefined)
+  assert.deepEqual(configuration({ ...c, icmp }).icmp, icmp)
+  for (const change of [
+    { threshold: 1 },
+    { threshold: 1001 },
+    { window_seconds: 61 },
+    { window_seconds: 1 },
+    { trusted_ips: ['not an ip'] },
+    { trusted_ips: ['192.0.2.0/24'] },
+    { trusted_ips: Array(65).fill('::1') },
+  ]) {
+    assert.throws(() => validateICMP({ ...defaultICMP, ...change }))
+  }
+  assert.equal(scanContext({ ...scanMeta, ping_before_scan_ms: '500' }).ping_before_scan_ms, 500)
+  assert.throws(() => scanContext({ ...scanMeta, ping_before_scan_ms: '60001' }))
+})
 test('scan summaries retain only bounded TCP targets and counts', () => {
   assert.deepEqual(scanContext({ ...scanMeta, payload: 'discard' }), {
     targets: [
@@ -135,10 +168,54 @@ test('managed events accept every registered action and reject unrelated protoco
       action,
       service,
       metadata: action === 'port_scan' ? scanMeta : undefined,
+      ...(service === 'icmp'
+        ? {
+            remote_addr: '2001:db8::1',
+            local_addr: '2001:db8::2',
+            ...(action === 'icmp_unusual' ? { remote_addr: '192.0.2.1', local_addr: '192.0.2.2' } : {}),
+            metadata: {
+              icmp_type: action === 'icmp_unusual' ? '17' : '128',
+              icmp_count: '3',
+              icmp_duration_ms: '1000',
+              payload: 'discard',
+            },
+          }
+        : {}),
     })),
   )
   assert.equal((await post(items)).status, 202)
   assert.equal(batches[0].length, items.length)
+  const first = batches[0].find(
+    (item) => (item as { body: { action: string } }).body.action === 'ping',
+  ) as { body: { icmp: unknown } }
+  assert.deepEqual(first.body.icmp, { type: 128, count: 3, duration_ms: 1000 })
+  const ping = {
+    ...base,
+    id: 'icmp',
+    action: 'ping',
+    service: 'icmp',
+    remote_addr: '192.0.2.1',
+    local_addr: '192.0.2.2',
+    metadata: { icmp_type: '8', icmp_count: '1', icmp_duration_ms: '0' },
+  }
+  for (const change of [
+    { icmp_type: '0' },
+    { icmp_type: '128' },
+    { icmp_type: '13' },
+    { icmp_count: '-1' },
+    { icmp_count: '0' },
+    { icmp_duration_ms: '60001' },
+  ]) {
+    assert.equal((await post([{ ...ping, metadata: { ...ping.metadata, ...change } }])).status, 400)
+  }
+  for (const change of [
+    { action: 'network_discovery' },
+    { remote_addr: 'host' },
+    { action: 'icmp_probe' },
+    { local_addr: '::1' },
+  ]) {
+    assert.equal((await post([{ ...ping, ...change }])).status, 400)
+  }
   for (const action of ['port_scan', 'file_download', 'unknown', 'constructor']) {
     assert.equal((await post([{ ...base, id: 'wrong', action, service: 'ssh' }])).status, 400)
   }
@@ -222,12 +299,53 @@ test('production admin assets and API require Access, and the agent host cannot 
   assert.equal((await respond(() => route(forged, env))).status, 403)
 })
 
-test('offline transitions emit exactly one alert per outage', () => {
+function database() {
   const db = new DatabaseSync(':memory:')
   db.exec(readFileSync('migrations/0001_control.sql', 'utf8'))
   db.exec(readFileSync('migrations/0002_decoy_path.sql', 'utf8'))
   db.exec(readFileSync('migrations/0003_alert_context.sql', 'utf8'))
   db.exec(readFileSync('migrations/0004_scan_detection.sql', 'utf8'))
+  db.exec(readFileSync('migrations/0005_icmp.sql', 'utf8'))
+  return db
+}
+
+test('discovery groups out-of-order echo summaries across canaries, once per window', () => {
+  const db = database()
+  for (const id of ['a', 'b', 'c'])
+    db.prepare(
+      `INSERT INTO canaries(id,name,location,services,bind_ip,created_at) VALUES(?,?,'','[]','127.0.0.1',100)`,
+    ).run(id, id)
+  const echo = (agent: string, at: number, source = '192.0.2.12', action = 'ping') =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,icmp) VALUES(?,?,'icmp',?,?,'192.0.2.1',?,1000000,?)`,
+      )
+      .run(agent, String(at), action, source, at, JSON.stringify({ type: 8, count: 2, duration_ms: 10 }))
+  const groups = () => db.prepare(`SELECT icmp FROM alerts WHERE action='network_discovery'`).all()
+  echo('a', 100000)
+  echo('b', 100001, '192.0.2.15')
+  echo('c', 100002, undefined, 'icmp_unusual')
+  echo('a', 100003)
+  echo('c', 5000)
+  assert.equal(groups().length, 0)
+  echo('b', 99000, undefined, 'icmp_probe')
+  echo('c', 105000)
+  echo('c', 105000)
+  assert.equal(groups().length, 1)
+  assert.deepEqual(JSON.parse(String(groups()[0].icmp)), {
+    agents: ['a', 'b', 'c'],
+    type: 8,
+    count: 6,
+    duration_ms: 6000,
+  })
+  echo('b', 200000)
+  echo('a', 260000)
+  assert.equal(groups().length, 2)
+  db.close()
+})
+
+test('offline transitions emit exactly one alert per outage', () => {
+  const db = database()
   db.exec(
     `INSERT INTO canaries(id,name,location,services,bind_ip,created_at) VALUES('one','one','','[]','127.0.0.1',100)`,
   )

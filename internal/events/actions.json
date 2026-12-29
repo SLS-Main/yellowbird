@@ -1,4 +1,7 @@
 {
+  "ping": {"label":"ping detected","protocols":["icmp"]},
+  "icmp_probe": {"label":"ICMP probing detected","protocols":["icmp"]},
+  "icmp_unusual": {"label":"unusual ICMP activity","protocols":["icmp"]},
   "port_scan": {"label":"port scan detected","protocols":["tcp"]},
   "syn_probe": {"label":"unconfirmed SYN probe","protocols":["http","https","ssh","ftp","smb","mysql","mssql","rdp"]},
   "connection": {"label":"connection","protocols":["http","https","ssh","ftp","smb","mysql","mssql","rdp"]},

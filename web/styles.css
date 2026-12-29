@@ -479,6 +479,7 @@ button.primary:hover {
 .alert-notice.urgent > svg {
   color: #ff8992;
 }
+.icmp,
 .ssh {
   color: #7954c9;
   background: #f1ebff;
@@ -1276,6 +1277,12 @@ details label {
   background: #f5f6f7;
   color: #949aa2;
 }
+.icmp-settings {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 16px;
+}
+.icmp-settings > label:first-child,
 .service-grid label {
   display: flex;
   gap: 8px;

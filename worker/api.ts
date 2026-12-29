@@ -1,6 +1,8 @@
 import { command, digest, installScript, release, secret } from './installer.ts'
 import {
   configuration,
+  defaultICMP,
+  ipAddress,
   actionDefinition,
   supportsHostname,
   protocols,
@@ -25,10 +27,14 @@ export interface Env {
   ACCESS_ISSUER: string
   ACCESS_AUD: string
 }
-const fields = `id,name,hostname,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services,scan_coverage`
-type Row = Omit<Canary, 'services'> & { services: string }
-type AlertRow = Omit<Alert, 'scan'> & { scan: string | null }
-const unpack = (r: Row): Canary => ({ ...r, services: JSON.parse(r.services) })
+const fields = `id,name,hostname,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services,scan_coverage,icmp,icmp_coverage`
+type Row = Omit<Canary, 'services' | 'icmp'> & { services: string; icmp: string | null }
+type AlertRow = Omit<Alert, 'scan' | 'icmp'> & { scan: string | null; icmp: string | null }
+const unpack = (r: Row): Canary => ({
+  ...r,
+  services: JSON.parse(r.services),
+  icmp: r.icmp ? JSON.parse(r.icmp) : defaultICMP,
+})
 const json = Response.json.bind(Response)
 
 async function read(req: Request, max = 16384) {
@@ -74,6 +80,7 @@ export async function admin(req: Request, env: Env, email: string, local = false
       alerts: (alerts.results as AlertRow[]).map((a) => ({
         ...a,
         scan: a.scan ? JSON.parse(a.scan) : null,
+        icmp: a.icmp ? JSON.parse(a.icmp) : null,
       })),
       open: (open.results[0] as { n: number }).n,
       activity: activity.results,
@@ -119,9 +126,18 @@ export async function admin(req: Request, env: Env, email: string, local = false
       requireValue(Number.isInteger(body.revision), 'Missing revision')
       const { meta } = await db
         .prepare(
-          `UPDATE canaries SET name=?,location=?,services=?,bind_ip=?,hostname=?,revision=revision+1 WHERE id=? AND revision=?`,
+          `UPDATE canaries SET name=?,location=?,services=?,bind_ip=?,hostname=?,icmp=COALESCE(?,icmp),revision=revision+1 WHERE id=? AND revision=?`,
         )
-        .bind(name, location, JSON.stringify(services), bind_ip, draft.hostname, id, body.revision)
+        .bind(
+          name,
+          location,
+          JSON.stringify(services),
+          bind_ip,
+          draft.hostname,
+          body.icmp === undefined ? null : JSON.stringify(draft.icmp),
+          id,
+          body.revision,
+        )
         .run()
       requireValue(meta.changes, 'Configuration changed. Reopen this canary.', 409)
       return json({ ok: true })
@@ -136,9 +152,20 @@ export async function admin(req: Request, env: Env, email: string, local = false
     const { name, location, services, bind_ip } = draft
     await db
       .prepare(
-        `INSERT INTO canaries(id,name,location,services,bind_ip,hostname,created_at,enrollment_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+        `INSERT INTO canaries(id,name,location,services,bind_ip,hostname,created_at,enrollment_hash,expires_at,icmp) VALUES(?,?,?,?,?,?,?,?,?,?)`,
       )
-      .bind(id, name, location, JSON.stringify(services), bind_ip, draft.hostname, now, hash, expires)
+      .bind(
+        id,
+        name,
+        location,
+        JSON.stringify(services),
+        bind_ip,
+        draft.hostname,
+        now,
+        hash,
+        expires,
+        JSON.stringify(draft.icmp),
+      )
       .run()
   } else {
     const { meta } = await db
@@ -216,7 +243,7 @@ export async function agents(req: Request, env: Env) {
     )
     await db
       .prepare(
-        `UPDATE canaries SET last_seen=?,offline_since=NULL,version=?,architecture=?,applied_revision=?,running_services=?,scan_coverage=? WHERE id=?`,
+        `UPDATE canaries SET last_seen=?,offline_since=NULL,version=?,architecture=?,applied_revision=?,running_services=?,scan_coverage=?,icmp_coverage=? WHERE id=?`,
       )
       .bind(
         now,
@@ -225,6 +252,9 @@ export async function agents(req: Request, env: Env) {
         text(h.config_revision ?? '', 64, 'revision'),
         h.service_count,
         ['syn', 'syn4', 'syn6', 'connect'].includes(h.scan_coverage) ? h.scan_coverage : null,
+        ['dual', 'ipv4', 'ipv6', 'unavailable', 'disabled'].includes(h.icmp_coverage)
+          ? h.icmp_coverage
+          : null,
         id,
       )
       .run()
@@ -241,7 +271,7 @@ export async function agents(req: Request, env: Env) {
           typeof e.id === 'string' &&
           /^[\w-]{1,80}$/.test(e.id) &&
           typeof e.service === 'string' &&
-          (Object.hasOwn(protocols, e.service) || e.service === 'tcp') &&
+          (Object.hasOwn(protocols, e.service) || e.service === 'tcp' || e.service === 'icmp') &&
           actionDefinition(e.action)?.protocols.includes(e.service) &&
           Number.isFinite(at),
         'Invalid event',
@@ -251,9 +281,11 @@ export async function agents(req: Request, env: Env) {
         id: e.id,
         protocol: e.service,
         action: e.action,
-        ...(e.action === 'port_scan'
-          ? { scan: scanContext(e.metadata) }
-          : alertContext(canary, e.service, e.action, e.metadata)),
+        ...(e.service === 'icmp'
+          ? {}
+          : e.action === 'port_scan'
+            ? { scan: scanContext(e.metadata) }
+            : alertContext(canary, e.service, e.action, e.metadata)),
         source: text(e.remote_addr, 128, 'source'),
         destination: text(e.local_addr, 128, 'destination'),
         occurred_at: at,
@@ -261,12 +293,41 @@ export async function agents(req: Request, env: Env) {
         acknowledged_at: null,
         acknowledged_by: null,
       }
+      if (e.service === 'icmp') {
+        body.source = ipAddress(body.source)
+        body.destination = ipAddress(body.destination)
+        body.icmp = icmpContext(body, e.metadata)
+      }
       return { body }
     })
     await env.EVENTS.sendBatch(items)
     return new Response(null, { status: 202 })
   }
   return new Response(null, { status: 405 })
+}
+
+function metric(value: unknown, max: number) {
+  requireValue(
+    typeof value === 'string' && /^(0|[1-9]\d{0,9})$/.test(value) && Number(value) <= max,
+    'Invalid ICMP metric',
+  )
+  return Number(value)
+}
+function icmpContext(a: Alert, meta?: Record<string, unknown>): Alert['icmp'] {
+  const type = metric(meta?.icmp_type, 128)
+  const count = metric(meta?.icmp_count, 1_000_000_000)
+  const duration_ms = metric(meta?.icmp_duration_ms, 60000)
+  const v6 = a.source.includes(':')
+  requireValue(
+    (type === 8 || type === 13 || type === 17 || type === 128) &&
+      v6 === (type === 128) &&
+      v6 === a.destination.includes(':') &&
+      (a.action === 'icmp_unusual') === (type === 13 || type === 17) &&
+      count > 0 &&
+      (count > 1 || (duration_ms === 0 && a.action !== 'icmp_probe')),
+    'Invalid ICMP request summary',
+  )
+  return { type, count, duration_ms }
 }
 
 // Validate the snapshot reported at detection time. A queued scan may span
@@ -307,7 +368,14 @@ export function scanContext(meta?: Record<string, unknown>): Scan {
     )
     return { port: Number(n), protocol: names[i] as Protocol }
   })
-  return { targets, duration_ms: Number(duration), connected: Number(connected) }
+  return {
+    targets,
+    duration_ms: Number(duration),
+    connected: Number(connected),
+    ...(meta?.ping_before_scan_ms !== undefined && {
+      ping_before_scan_ms: metric(meta.ping_before_scan_ms, 60000),
+    }),
+  }
 }
 
 // Match the agent's labels against configuration. A previous revision may
@@ -364,8 +432,8 @@ export async function consume(batch: MessageBatch<Alert>, env: Env) {
   await env.DB.batch(
     batch.messages.map(({ body: a }) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan)
-     SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
+        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan,icmp)
+     SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
       ).bind(
         a.id,
         a.protocol,
@@ -381,6 +449,7 @@ export async function consume(batch: MessageBatch<Alert>, env: Env) {
         a.http_method ?? null,
         a.http_status ?? null,
         a.scan ? JSON.stringify(a.scan) : null,
+        a.icmp ? JSON.stringify(a.icmp) : null,
         a.agent_id,
       ),
     ),

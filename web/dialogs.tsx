@@ -5,6 +5,8 @@ import {
   status,
   validateService,
   validateHostname,
+  validateICMP,
+  defaultICMP,
   type Canary,
   type Service,
   type Protocol,
@@ -12,7 +14,7 @@ import {
   type Alert,
   type Installation,
 } from '../worker/model'
-import { agent, request, title, targets } from './api'
+import { agent, request, title, targets, affected, icmpType } from './api'
 import { Advanced } from './advanced'
 
 export type Modal =
@@ -40,6 +42,8 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
   const [location, setLocation] = useState(initial?.location ?? '')
   const [hostname, setHostname] = useState(initial?.hostname ?? '')
   const [address, setAddress] = useState(initial?.bind_ip ?? '0.0.0.0')
+  const [icmp, setICMP] = useState(initial?.icmp ?? defaultICMP)
+  const [trusted, setTrusted] = useState(icmp.trusted_ips.join(', '))
   const [services, setServices] = useState<Service[]>(
     initial?.services ?? [
       { type: 'http', port: 8080 },
@@ -92,7 +96,11 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
   function change(type: Protocol, patch: Partial<Service>) {
     setServices(services.map((s) => (s.type === type ? { ...s, ...patch } : s)))
   }
-  const a = modal.kind === 'alert' ? modal.alert : null
+  const a =
+    modal.kind === 'alert'
+      ? (data.alerts.find((a) => a.id === modal.alert.id && a.agent_id === modal.alert.agent_id) ??
+        modal.alert)
+      : null
   const install = modal.kind === 'install' ? modal.install : null
   const registered = install && data.canaries.find((c) => c.id === install.id)?.enrolled_at
   const heading = {
@@ -148,7 +156,15 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
                   throw err
                 }
               })
+              let policy
+              try {
+                policy = validateICMP({ ...icmp, trusted_ips: trusted.split(/[,\s]+/).filter(Boolean) })
+              } catch (err) {
+                setAdvanced(true)
+                throw err
+              }
               const body = {
+                icmp: policy,
                 name,
                 hostname,
                 location,
@@ -239,6 +255,62 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
                 })}
               </div>
               <p>Choose unused ports. Avoid the port used for your SSH session.</p>
+              {advanced && (
+                <div className="icmp-settings">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={icmp.enabled}
+                      onChange={(e) => setICMP({ ...icmp, enabled: e.target.checked })}
+                    />{' '}
+                    Detect ICMP requests
+                  </label>
+                  <p>
+                    Monitors all local IPv4 and IPv6 addresses. Requires raw socket access. Linux handles
+                    replies.
+                  </p>
+                  {icmp.enabled && (
+                    <>
+                      <div className="fields">
+                        <label>
+                          Probe threshold
+                          <input
+                            type="number"
+                            min="2"
+                            max="1000"
+                            required
+                            value={icmp.threshold || ''}
+                            onChange={(e) => setICMP({ ...icmp, threshold: Number(e.target.value) })}
+                          />
+                        </label>
+                        <label>
+                          Window (seconds)
+                          <input
+                            type="number"
+                            min="2"
+                            max="60"
+                            required
+                            value={icmp.window_seconds || ''}
+                            onChange={(e) => setICMP({ ...icmp, window_seconds: Number(e.target.value) })}
+                          />
+                        </label>
+                      </div>
+                      <label>
+                        Trusted monitoring IPs
+                        <input
+                          placeholder="192.0.2.1, 2001:db8::1"
+                          value={trusted}
+                          onChange={(e) => setTrusted(e.target.value)}
+                        />
+                      </label>
+                      <p>
+                        Separate addresses with commas. Exclusions apply only to ICMP. Pings below the
+                        threshold still generate a grouped alert.
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
               {!advanced && services.some((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type)) && (
                 <details>
                   <summary>Customize banners</summary>
@@ -259,6 +331,10 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
               )}
               {!advanced &&
                 (hostname ||
+                  !icmp.enabled ||
+                  trusted ||
+                  icmp.threshold !== defaultICMP.threshold ||
+                  icmp.window_seconds !== defaultICMP.window_seconds ||
                   services.some(
                     (s) =>
                       s.hostname ||
@@ -410,6 +486,20 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
                   ? 'Not reported'
                   : 'Awaiting heartbeat'}
             </dd>
+            <dt>ICMP detection</dt>
+            <dd>
+              {canary.icmp_coverage
+                ? {
+                    dual: 'IPv4 and IPv6',
+                    ipv4: 'IPv4 only',
+                    ipv6: 'IPv6 only',
+                    disabled: 'Disabled',
+                    unavailable: 'Unavailable · check CAP_NET_RAW',
+                  }[canary.icmp_coverage]
+                : canary.last_seen
+                  ? 'Not reported'
+                  : 'Awaiting heartbeat'}
+            </dd>
             <dt>Agent</dt>
             <dd>{canary.version ? `${canary.version} · ${canary.architecture}` : 'Awaiting heartbeat'}</dd>
             <dt>Configuration</dt>
@@ -477,14 +567,39 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
       {a && (
         <>
           <dl>
-            <dt>Canary</dt>
-            <dd>{agent(data, a)?.name}</dd>
-            <dt>Location</dt>
-            <dd>{agent(data, a)?.location || '—'}</dd>
+            {a.icmp?.agents ? (
+              <>
+                <dt>Affected canaries</dt>
+                <dd>{affected(data, a)}</dd>
+              </>
+            ) : (
+              <>
+                <dt>Canary</dt>
+                <dd>{agent(data, a)?.name}</dd>
+                <dt>Location</dt>
+                <dd>{agent(data, a)?.location || '—'}</dd>
+              </>
+            )}
             <dt>Source</dt>
             <dd>{a.source || '—'}</dd>
-            <dt>Destination</dt>
-            <dd>{a.destination || '—'}</dd>
+            {!a.icmp?.agents && (
+              <>
+                <dt>Destination</dt>
+                <dd>{a.destination || '—'}</dd>
+              </>
+            )}
+            {a.icmp && (
+              <>
+                <dt>ICMP type</dt>
+                <dd>
+                  {icmpType(a)} ({a.icmp.type})
+                </dd>
+                <dt>Requests</dt>
+                <dd>{a.icmp.count.toLocaleString()}</dd>
+                <dt>{a.icmp.agents ? 'First ping spread' : 'Duration'}</dt>
+                <dd>{a.icmp.duration_ms.toLocaleString()} ms</dd>
+              </>
+            )}
             {a.scan && (
               <>
                 <dt>Priority</dt>
@@ -493,6 +608,12 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
                 </dd>
                 <dt>Targeted ports</dt>
                 <dd>{targets(a)}</dd>
+                {a.scan.ping_before_scan_ms != null && (
+                  <>
+                    <dt>Prior activity</dt>
+                    <dd>Ping {a.scan.ping_before_scan_ms.toLocaleString()} ms before the port scan</dd>
+                  </>
+                )}
                 <dt>Scan duration</dt>
                 <dd>{a.scan.duration_ms === 0 ? '<1 ms' : `${a.scan.duration_ms.toLocaleString()} ms`}</dd>
                 <dt>Connections</dt>
@@ -538,6 +659,12 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dt>Status</dt>
             <dd>{a.acknowledged_at ? `Acknowledged by ${a.acknowledged_by || 'admin'}` : 'Open'}</dd>
           </dl>
+          {a.icmp && (
+            <p>
+              {a.icmp.agents ? 'The same source IP pinged multiple canaries within one minute. ' : ''}ICMP
+              source addresses can be spoofed. No request payload was stored.
+            </p>
+          )}
           {a.scan && (
             <p>
               One source contacted multiple decoy ports within 10 seconds. A SYN alone does not confirm the

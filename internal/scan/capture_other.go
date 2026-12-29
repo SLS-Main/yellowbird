@@ -8,4 +8,5 @@ import (
 	"sync"
 )
 
-func (*Detector) capture(context.Context, *slog.Logger, *sync.WaitGroup) {}
+func (*Detector) capture(context.Context, *slog.Logger, *sync.WaitGroup)     {}
+func (*Detector) captureICMP(context.Context, *slog.Logger, *sync.WaitGroup) {}

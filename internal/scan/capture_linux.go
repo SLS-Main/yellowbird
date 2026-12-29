@@ -32,15 +32,50 @@ func synFilter(v6 bool) []syscall.SockFilter {
 	}
 }
 
-func listen(ctx context.Context, v6 bool) (*net.IPConn, error) {
-	network, addr := "ip4:tcp", "0.0.0.0"
+// Pass only request headers. Linux IPv4 raw sockets include the variable
+// length IP header; IPv6 starts directly at the ICMPv6 header.
+func icmpFilter(v6 bool) []syscall.SockFilter {
 	if v6 {
-		network, addr = "ip6:tcp", "::"
+		return []syscall.SockFilter{
+			{Code: syscall.BPF_LD | syscall.BPF_H | syscall.BPF_ABS},
+			{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 128 << 8, Jf: 1},
+			{Code: syscall.BPF_RET | syscall.BPF_K, K: 8},
+			{Code: syscall.BPF_RET | syscall.BPF_K},
+		}
+	}
+	return []syscall.SockFilter{
+		{Code: syscall.BPF_LDX | syscall.BPF_B | syscall.BPF_MSH},
+		{Code: syscall.BPF_LD | syscall.BPF_H | syscall.BPF_IND},
+		{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 8 << 8, Jt: 2},
+		{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 13 << 8, Jt: 1},
+		{Code: syscall.BPF_JMP | syscall.BPF_JEQ | syscall.BPF_K, K: 17 << 8, Jf: 3},
+		{Code: syscall.BPF_MISC | syscall.BPF_TXA},
+		{Code: syscall.BPF_ALU | syscall.BPF_ADD | syscall.BPF_K, K: 8},
+		{Code: syscall.BPF_RET | syscall.BPF_A},
+		{Code: syscall.BPF_RET | syscall.BPF_K},
+	}
+}
+
+func listen(ctx context.Context, v6 bool, icmp bool) (*net.IPConn, error) {
+	network, addr := "ip4:", "0.0.0.0"
+	if v6 {
+		network, addr = "ip6:", "::"
+	}
+	filter := synFilter(v6)
+	if icmp {
+		filter = icmpFilter(v6)
+		if v6 {
+			network += "58"
+		} else {
+			network += "1"
+		}
+	} else {
+		network += "tcp"
 	}
 	lc := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var setup error
 		err := raw.Control(func(fd uintptr) {
-			setup = syscall.AttachLsf(int(fd), synFilter(v6))
+			setup = syscall.AttachLsf(int(fd), filter)
 			if setup == nil && v6 {
 				setup = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_RECVPKTINFO, 1)
 			}
@@ -69,21 +104,36 @@ func destination6(oob []byte) netip.Addr {
 	return netip.Addr{}
 }
 
-func (d *Detector) packet(data, oob []byte, src netip.Addr, v6 bool) {
+func transport(data, oob []byte, v6 bool, proto byte) ([]byte, netip.Addr) {
 	var dst netip.Addr
 	if v6 {
 		dst = destination6(oob)
 	} else {
-		if len(data) < 20 || data[0]>>4 != 4 || data[9] != syscall.IPPROTO_TCP {
-			return
+		if len(data) < 20 || data[0]>>4 != 4 || data[9] != proto {
+			return nil, dst
 		}
 		size := int(data[0]&15) * 4
 		if size < 20 || size > len(data) {
-			return
+			return nil, dst
 		}
 		dst = netip.AddrFrom4([4]byte(data[16:20]))
 		data = data[size:]
 	}
+	return data, dst
+}
+
+func (d *Detector) icmpPacket(data, oob []byte, src netip.Addr, v6 bool) {
+	data, dst := transport(data, oob, v6, syscall.IPPROTO_ICMP)
+	if !dst.IsValid() || len(data) < 8 || data[1] != 0 || src.Is6() != v6 || dst.Is4In6() {
+		return
+	}
+	if (v6 && data[0] == 128) || (!v6 && (data[0] == 8 || data[0] == 13 || data[0] == 17)) {
+		d.request(src, dst, data[0], time.Now())
+	}
+}
+
+func (d *Detector) packet(data, oob []byte, src netip.Addr, v6 bool) {
+	data, dst := transport(data, oob, v6, syscall.IPPROTO_TCP)
 	if !dst.IsValid() || len(data) < 14 || data[12]>>4 < 5 || data[13]&0x17 != 2 {
 		return
 	}
@@ -91,15 +141,27 @@ func (d *Detector) packet(data, oob []byte, src netip.Addr, v6 bool) {
 }
 
 func (d *Detector) capture(ctx context.Context, logger *slog.Logger, wg *sync.WaitGroup) {
+	d.monitor(ctx, logger, wg, false)
+}
+func (d *Detector) captureICMP(ctx context.Context, logger *slog.Logger, wg *sync.WaitGroup) {
+	d.monitor(ctx, logger, wg, true)
+}
+func (d *Detector) monitor(ctx context.Context, logger *slog.Logger, wg *sync.WaitGroup, icmp bool) {
 	for _, v6 := range []bool{false, true} {
-		conn, err := listen(ctx, v6)
-		if err != nil {
-			logger.Warn("SYN monitoring unavailable; using accepted connections", "ipv6", v6, "error", err)
-			continue
-		}
-		enabled := &d.ip4
+		name, handle, enabled := "SYN", d.packet, &d.ip4
 		if v6 {
 			enabled = &d.ip6
+		}
+		if icmp {
+			name, handle, enabled = "ICMP", d.icmpPacket, &d.icmp4
+			if v6 {
+				enabled = &d.icmp6
+			}
+		}
+		conn, err := listen(ctx, v6, icmp)
+		if err != nil {
+			logger.Warn(name+" monitoring unavailable", "ipv6", v6, "error", err)
+			continue
 		}
 		d.mu.Lock()
 		*enabled = true
@@ -119,13 +181,13 @@ func (d *Detector) capture(ctx context.Context, logger *slog.Logger, wg *sync.Wa
 					*enabled = false
 					d.mu.Unlock()
 					if ctx.Err() == nil {
-						logger.Warn("SYN monitor stopped; using accepted connections", "ipv6", v6, "error", err)
+						logger.Warn(name+" monitor stopped", "ipv6", v6, "error", err)
 					}
 					return
 				}
 				if from != nil {
 					if src, ok := netip.AddrFromSlice(from.IP); ok {
-						d.packet(data[:n], control[:m], src.Unmap(), v6)
+						handle(data[:n], control[:m], src.Unmap(), v6)
 					}
 				}
 			}

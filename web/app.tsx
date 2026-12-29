@@ -41,7 +41,7 @@ import {
   type Canary,
   type Snapshot,
 } from '../worker/model'
-import { agent, ago, request, title, targets } from './api'
+import { agent, ago, request, title, targets, affected, icmpType } from './api'
 import { Chart } from './chart'
 import { Dialogs, type Modal } from './dialogs'
 import './styles.css'
@@ -162,6 +162,7 @@ export function AlertIcon({ a }: { a: Alert }) {
               rdp: Monitor,
               health: TriangleAlert,
               tcp: Radar,
+              icmp: Radio,
             }[a.protocol]
   return (
     <i className={'tile ' + a.protocol}>
@@ -180,6 +181,7 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
         return (
           (filter === 'All alerts' || (filter === 'Open' ? !a.acknowledged_at : !!a.acknowledged_at)) &&
           (action === 'All actions' ||
+            action === title(a) ||
             action === (a.protocol === 'health' ? 'Canary offline' : actionDefinition(a.action)?.label)) &&
           [
             agent(data, a)?.name,
@@ -192,6 +194,9 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
             a.share_name,
             a.http_status,
             targets(a),
+            a.protocol,
+            affected(data, a),
+            icmpType(a),
             a.scan ? 'High priority' : '',
           ]
             .join(' ')
@@ -216,7 +221,13 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
               <SearchBox value={q} set={setQ} placeholder="Search alerts..." />
               <Filter
                 label="Filter action"
-                values={['All actions', ...actionLabels, 'Canary offline']}
+                values={[
+                  'All actions',
+                  ...actionLabels,
+                  'Network discovery detected',
+                  'Reconnaissance detected',
+                  'Canary offline',
+                ]}
                 value={action}
                 set={setAction}
               />
@@ -244,7 +255,7 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
               {a.scan && <small className="scan-priority">High</small>}
             </strong>
             <span>
-              {agent(data, a)?.name}
+              {a.icmp?.agents ? `${a.icmp.agents.length} canaries` : agent(data, a)?.name}
               {a.decoy_path && (
                 <>
                   {' '}
@@ -254,7 +265,13 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
               {a.source && (
                 <>
                   {' '}
-                  <em>·</em> {a.scan ? a.source : a.source.replace(/:\d+$/, '')}
+                  <em>·</em> {a.scan || a.icmp ? a.source : a.source.replace(/:\d+$/, '')}
+                </>
+              )}
+              {a.icmp && (
+                <>
+                  {' '}
+                  <em>·</em> {a.icmp.count} {a.icmp.count === 1 ? 'request' : 'requests'}
                 </>
               )}
               {a.scan && (

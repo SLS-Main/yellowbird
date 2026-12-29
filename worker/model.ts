@@ -21,6 +21,50 @@ export const protocols = {
   mssql: ['MS SQL', 1433],
 } as const
 export type Protocol = keyof typeof protocols
+export type ICMPPolicy = {
+  enabled: boolean
+  threshold: number
+  window_seconds: number
+  trusted_ips: string[]
+}
+export const defaultICMP: ICMPPolicy = { enabled: true, threshold: 3, window_seconds: 10, trusted_ips: [] }
+export function ipAddress(value: unknown): string {
+  const ip = text(value, 45, 'IP address')
+  if (ip.includes(':') && /^[0-9a-f:.]+$/i.test(ip)) {
+    try {
+      return new URL(`https://[${ip}]/`).hostname.slice(1, -1)
+    } catch {
+      /* invalid IPv6 */
+    }
+  }
+  const parts = ip.split('.')
+  requireValue(
+    parts.length === 4 && parts.every((n) => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) <= 255),
+    'Enter a valid IPv4 or IPv6 address',
+  )
+  return ip
+}
+export function validateICMP(p: ICMPPolicy = defaultICMP): ICMPPolicy {
+  requireValue(typeof p?.enabled === 'boolean', 'Invalid ICMP setting')
+  requireValue(
+    Number.isInteger(p.threshold) && p.threshold >= 2 && p.threshold <= 1000,
+    'ICMP threshold must be between 2 and 1000',
+  )
+  requireValue(
+    Number.isInteger(p.window_seconds) && p.window_seconds >= 2 && p.window_seconds <= 60,
+    'ICMP window must be between 2 and 60 seconds',
+  )
+  requireValue(
+    Array.isArray(p.trusted_ips) && p.trusted_ips.length <= 64,
+    'Enter up to 64 trusted monitoring IPs',
+  )
+  return {
+    enabled: p.enabled,
+    threshold: p.threshold,
+    window_seconds: p.window_seconds,
+    trusted_ips: [...new Set(p.trusted_ips.map(ipAddress))],
+  }
+}
 export type DecoyFile = { path: string; content: string; modified?: string }
 export type Service = {
   type: Protocol
@@ -35,6 +79,7 @@ export type Service = {
   rdp_security?: string
 }
 export type Draft = {
+  icmp?: ICMPPolicy
   name: string
   location: string
   hostname?: string
@@ -52,8 +97,10 @@ export type Canary = Draft & {
   applied_revision: string | null
   running_services: number | null
   scan_coverage?: 'connect' | 'syn' | 'syn4' | 'syn6' | null
+  icmp_coverage?: 'disabled' | 'dual' | 'ipv4' | 'ipv6' | 'unavailable' | null
 }
 export type Scan = {
+  ping_before_scan_ms?: number
   targets: { port: number; protocol: Protocol }[]
   duration_ms: number
   connected: number
@@ -61,7 +108,8 @@ export type Scan = {
 export type Alert = {
   agent_id: string
   id: string
-  protocol: Protocol | 'health' | 'tcp'
+  protocol: Protocol | 'health' | 'tcp' | 'icmp'
+  icmp?: { type: 8 | 13 | 17 | 128; count: number; duration_ms: number; agents?: string[] } | null
   action: string
   scan?: Scan | null
   decoy_path?: string | null
@@ -266,13 +314,15 @@ export function validateDraft(data: Draft): Draft {
     ports.add(s.port)
     return validateService(s, hostname)
   })
-  return { name, location, hostname, bind_ip, services }
+  return { name, location, hostname, bind_ip, services, icmp: validateICMP(data.icmp) }
 }
 export function configuration(c: Canary) {
   return {
     version: 1,
     revision: String(c.revision),
     capture_bytes: 0,
+    // Agents predating ICMP reject unknown fields. New agents use the same defaults.
+    ...(c.icmp && JSON.stringify(c.icmp) !== JSON.stringify(defaultICMP) && { icmp: c.icmp }),
     services: c.services.map(({ type, port, banner, ...settings }) => ({
       id: type,
       type,

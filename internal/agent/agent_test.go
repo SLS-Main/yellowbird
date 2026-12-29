@@ -142,6 +142,14 @@ func TestLiveConfigurationAndRecovery(t *testing.T) {
 	a.cachePath = cache
 	a.pollConfiguration(ctx)
 	probe("web-3")
+	unchanged := a.manager
+	next := a.current
+	off := false
+	next.ICMP.Enabled = &off
+	if err := a.apply(ctx, next, "icmp-off", nil); err != nil || a.manager != unchanged || a.scans.ICMPCoverage() != "disabled" {
+		t.Fatalf("ICMP-only update interrupted listeners or failed: %v", err)
+	}
+	probe("web-3")
 	if err := a.manager.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -14,10 +14,12 @@ import (
 )
 
 const (
-	DefaultConsole = `{{ upper .Protocol }} {{ .ActionLabel }}{{ if eq .Action "http_request" }} {{ index .Metadata "method" }} {{ index .Metadata "status" }}{{ end }}{{ with .DecoyPath }} {{ . }}{{ end }}{{ with .FileSize }} ({{ . }} bytes){{ end }} from {{ .RemoteAddr }} on {{ .ServiceID }}{{ with .Hostname }} ({{ . }}){{ end }}{{ with .Share }} share={{ . }}{{ end }}{{ if eq .Action "port_scan" }} destination={{ .LocalAddr }} ports={{ index .Metadata "scan_ports" }} services={{ index .Metadata "scan_services" }} duration={{ index .Metadata "scan_duration_ms" }}ms{{ end }}`
-	DefaultJSON    = `{{ json . }}`
-	maxTemplate    = 64 << 10
-	maxRendered    = 1 << 20
+	DefaultConsole = `{{ if eq .Protocol "icmp" }}{{ .ActionLabel }} from {{ .RemoteAddr }} to {{ .LocalAddr }} type={{ index .Metadata "icmp_type" }} requests={{ index .Metadata "icmp_count" }} duration={{ index .Metadata "icmp_duration_ms" }}ms{{ else }}` +
+		`{{ upper .Protocol }} {{ .ActionLabel }}{{ if eq .Action "http_request" }} {{ index .Metadata "method" }} {{ index .Metadata "status" }}{{ end }}{{ with .DecoyPath }} {{ . }}{{ end }}{{ with .FileSize }} ({{ . }} bytes){{ end }} from {{ .RemoteAddr }} on {{ .ServiceID }}{{ with .Hostname }} ({{ . }}){{ end }}{{ with .Share }} share={{ . }}{{ end }}` +
+		`{{ if eq .Action "port_scan" }} destination={{ .LocalAddr }} ports={{ index .Metadata "scan_ports" }} services={{ index .Metadata "scan_services" }} duration={{ index .Metadata "scan_duration_ms" }}ms{{ with index .Metadata "ping_before_scan_ms" }} reconnaissance: ping {{ . }}ms before scan{{ end }}{{ end }}{{ end }}`
+	DefaultJSON = `{{ json . }}`
+	maxTemplate = 64 << 10
+	maxRendered = 1 << 20
 )
 
 type Event struct {

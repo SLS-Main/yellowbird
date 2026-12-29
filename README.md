@@ -30,6 +30,7 @@ Choose [Advanced](docs/dashboard.md#advanced-service-settings) to set a decoy ho
 - Optional read-only FTP and SMB2 guest shares with virtual files, folders and access alerts
 - Custom web pages, generated HTTPS certificate names, SSH greetings, database versions and RDP negotiation responses
 - [High-priority TCP scan alerts](docs/standalone-configuration.md#tcp-scan-detection) across enabled decoys, with Linux SYN monitoring and automatic connection-only fallback
+- [Passive ICMP detection](docs/dashboard.md#icmp-detection) for IPv4 and IPv6 pings, repeated probes, unusual requests, discovery across canaries and pings followed by port scans
 - Separate disk queues for managed event uploads and each HTTPS webhook
 - At-least-once batched alert delivery with event IDs for server-side deduplication
 - Authenticated HTTPS control-plane connection, optional private CA, and optional mTLS
