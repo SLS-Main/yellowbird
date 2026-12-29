@@ -9,5 +9,7 @@ node_modules/
 .dev.vars*
 .env*
 wrangler.deploy.jsonc
+wrangler.production.json
+wrangler.check.json
 test-results/
 playwright-report/

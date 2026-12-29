@@ -12,6 +12,7 @@ export function secret(prefix: string) {
   )
 }
 export const release = installer.hashes as { amd64: string; arm64: string } | null
+export const bundled = !installer.tag
 export function installScript(origin: string, tag = installer.tag) {
   requireValue(release, 'No agent release published', 503)
   requireValue(!tag || /^agent-v\d+\.\d+\.\d+$/.test(tag), 'Invalid release', 503)

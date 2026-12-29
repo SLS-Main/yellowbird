@@ -5,9 +5,19 @@
 
 Yellowbird detects unexpected access to decoy services on Linux. Run the single Go binary on its own or manage a fleet of agents from the Yellowbird dashboard.
 
-This release is intended for controlled lab evaluation. The single-workspace dashboard supports configuration, one-time enrollment, health monitoring and alert acknowledgment.
+## Deploy to Cloudflare
 
-## Dashboard
+Use a Git checkout with Node.js 24 LTS, npm and Go 1.22+. Choose two unused hostnames on a Cloudflare zone. In **Zero Trust → Access → Applications**, protect the **entire console hostname** with a self-hosted application. Allow only your administrators and require MFA. Leave the agent hostname outside Access.
+
+```sh
+npm ci
+npx wrangler login
+npm run deploy
+```
+
+Enter the two hostnames, Zero Trust team name and application AUD when prompted. The command builds both Linux agents, provisions D1 and Queues, applies migrations, deploys the Worker and creates the alert encryption key. Back up the key file it prints. Run `npm run deploy` again for updates, or `npm run deploy:check` for a local dry run. [Deployment and verification guide](docs/dashboard.md).
+
+## Local preview
 
 With Node.js 24, npm, Git and Go installed, start an isolated preview:
 
@@ -20,7 +30,9 @@ Visit `http://127.0.0.1:8787`. The local preview includes sample agents and aler
 
 To share the preview on a trusted LAN, stop `npm run dev` and run `npm run dev:lan -- <private-IPv4-address>` using the host's LAN address. This requires OpenSSL. Open `https://<private-IPv4-address>:8787` from the same subnet. Anyone on that subnet can administer the preview without signing in. See [LAN preview](docs/dashboard.md#lan-preview) for details.
 
-For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Choose a pinned public GitHub release or host your own builds in R2. On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the Yellowbird agent is online **and** its configuration has synced.
+## Manage agents
+
+On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the Yellowbird agent is online **and** its configuration has synced.
 
 Choose [Advanced](docs/dashboard.md#advanced-service-settings) to set a decoy hostname, override it per service, customize web and protocol responses, or populate read-only FTP and SMB shares with fictional files. Returning to Simple mode keeps these settings.
 
@@ -137,10 +149,6 @@ Templates expose `.ID`, `.AgentID`, `.ServiceID`, `.Protocol`, `.OccurredAt`, `.
 `-validate` parses templates and renders a sample event. Conditional branches can still fail for real events. Templates have no command, file or environment helpers. Webhook delivery requires a direct `2xx` acknowledgment. See the [standalone guide](docs/standalone-configuration.md) for retry and quarantine behavior.
 
 See [standalone configuration](docs/standalone-configuration.md), [the architecture](docs/architecture.md), [control-plane API](docs/control-plane-api.md), and [security policy](SECURITY.md).
-
-## Project status
-
-The first dashboard runs on Cloudflare Workers, D1, Queues and R2. On-prem orchestration, outbound dashboard notification rules, credential rotation, signed automatic updates and more complete protocol implementations remain planned.
 
 ## License
 

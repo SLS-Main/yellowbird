@@ -8,60 +8,42 @@ One deployment manages one fleet. All users allowed into the console have admini
 2. Copy the application's **AUD** and team issuer (`https://your-team.cloudflareaccess.com`). The Worker verifies the signed Access assertion, issuer, audience and expiry. An email header alone will not authorize a request.
 3. Use `agents.example.com` for machines. Keep it outside the Access login application, including any wildcard policies. It exposes only `GET /install.sh`, release downloads, `POST /v1/enroll` and the authenticated [agent API](control-plane-api.md). Add rate limits for failed enrollment and agent traffic at the zone. Exclude bearer headers from logging. Keep `workers_dev` and preview URLs disabled.
 
-## Provision and deploy
+## Deploy with Wrangler
 
-Use Node 24, npm and a Wrangler login with access to the target account. All commands run from the repository root. `wrangler.local.jsonc` is strictly for loopback development. Choose either a pinned GitHub release or private R2 storage for binary distribution. Both use the same dashboard command and one-time enrollment exchange.
+Use a Git checkout with Node 24 LTS, npm and Go 1.22 or newer. Start with two unused hostnames. From the repository root:
 
 ```sh
 npm ci
 npx wrangler login
-cp wrangler.jsonc wrangler.deploy.jsonc
-npx wrangler d1 create yellowbird
-npx wrangler queues create yellowbird-events
-npx wrangler queues create yellowbird-dead
+npm run deploy
 ```
 
-Edit the ignored `wrangler.deploy.jsonc`: replace both custom domains and their matching `ADMIN_HOST` and `AGENT_HOST` values, the D1 database ID, `ACCESS_ISSUER` and `ACCESS_AUD`. Keep `run_worker_first` enabled so even dashboard assets go through authorization. Configure the account ID explicitly if you have several accounts.
+Enter the console and agent hostnames, team name (or issuer URL) and application AUD. If you belong to multiple accounts, select the account by ID. Confirm the account and hostnames before continuing.
 
-### Option A: published Linux release
+The command builds the dashboard and both agent binaries, validates the bundle, creates or reuses a D1 database and two queues, applies migrations, deploys both custom domains and initializes `ALERT_KEY` if absent. The agent binaries ship as Worker assets and are served by digest. No R2 subscription or GitHub release is required. Resource names derive from the console hostname. Use `npm run deploy:check` for a dry run without signing in or modifying cloud resources.
 
-Once a version is available on [GitHub Releases](https://github.com/SLS-Main/yellowbird/releases), remove `r2_buckets` from `wrangler.deploy.jsonc` and build with its exact tag, for example:
+**Save the generated files.** Keep `wrangler.production.json` with the deployment and store the printed `data/yellowbird-….key` securely in a password manager. Both paths are ignored by Git. Use `npm run deploy` for updates or to resume an interrupted setup. The script regenerates bindings from the project, preserving the saved account, database ID, hostnames, Access settings and optional `vars.ALERT_HOSTS`. Changing the console hostname creates a different resource name and requires a planned migration.
+
+**Verify after DNS and certificates activate:**
+
+1. In a private browser window, `https://console.example.com/` must require Access sign-in. Sign in as an allowed administrator and confirm the fleet loads.
+2. `https://agents.example.com/api/dashboard` must return 404. `https://agents.example.com/install.sh` should return Bash with no login redirect. If a wildcard Access application covers this host, correct its scope.
+3. Enroll a test canary and check its first heartbeat and configuration revision. Send a test notification after configuring a destination.
+
+**Automation:** use a scoped `CLOUDFLARE_API_TOKEN` with Worker deployment, custom domain, D1 and Queues permissions for the target account and zone. Supply `CLOUDFLARE_ACCOUNT_ID`, `ADMIN_HOST`, `AGENT_HOST`, `ACCESS_ISSUER` and `ACCESS_AUD` for a first noninteractive deployment. Preserve the initial encryption key backup outside ephemeral CI storage. Prefer doing the first setup interactively.
+
+### Existing manual deployments
+
+Keep using `wrangler.deploy.jsonc` for fleets created with the earlier manual instructions. Keep your current account, domain, database, queue and Worker names. To switch from R2 to bundled binaries, remove `r2_buckets` from that config and run:
 
 ```sh
-YELLOWBIRD_RELEASE=agent-v1.2.3 npm run build
-```
-
-The build fetches that tag's `release.json`. Linux hosts download the matching architecture from GitHub and verify it against the pinned digest before enrollment. Only the public binary request follows HTTPS redirects. Tokens never go to GitHub. The build fails if the tag or manifest is invalid. Set `YELLOWBIRD_RELEASE` on each production build.
-
-Maintainers: pushing a reviewed `agent-vX.Y.Z` tag triggers `.github/workflows/agent-release.yml` to test and publish both Linux binaries and `release.json`. Protect the tag pattern and enable immutable releases. No tag is published by ordinary pushes to `main`.
-
-### Option B: all-Cloudflare with private R2
-
-Use this option before the first public release or for private builds. Install Go, keep `r2_buckets` in the deployment configuration and run:
-
-```sh
-npx wrangler r2 bucket create yellowbird-releases
 npm run release
 npm run build
-for arch in amd64 arm64; do
-  digest=$(node -p "require('./dist/release.json')['$arch']")
-  npx wrangler r2 object put "yellowbird-releases/agents/$digest" --remote \
-    --file "dist/agents/canary-linux-$arch" -c wrangler.deploy.jsonc
-done
-```
-
-### Deploy either build
-
-```sh
-npm run check
-npm test
 npx wrangler d1 migrations apply DB --remote -c wrangler.deploy.jsonc
 npx wrangler deploy -c wrangler.deploy.jsonc
 ```
 
-Build from reviewed sources. The Worker embeds SHA-256 digests of the binaries. The console pins the script digest in each command. Update the binaries and deploy the matching Worker together. Regenerate pending commands if the installer changes. These integrity checks rely on trust in the deployment and do not implement signed automatic updates.
-
-Confirm the console requires login, the agent hostname denies `/api/dashboard`, and `https://agents.example.com/install.sh` returns Bash without an Access redirect. Test both CPU downloads before enrollment.
+Alternatively, keep the `BINARIES` binding and upload both binaries to `agents/<sha256>` in your existing bucket before deploying. To use a published GitHub release, build with `YELLOWBIRD_RELEASE=agent-vX.Y.Z npm run build` and omit the R2 binding. The release workflow runs on `agent-vX.Y.Z` tags. Regenerate pending commands if the installer changes.
 
 ## Operator workflow
 
@@ -93,7 +75,7 @@ The scheduled handler runs every minute; after two minutes without a heartbeat i
 
 ### Alert destinations
 
-**Production setup.** Apply migrations through `0007_alert_templates.sql` and deploy the matching Worker. For the first setup, generate a random 32-byte key with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
+**Production setup.** `npm run deploy` initializes this automatically. For a manual deployment without an existing key, generate one with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
 
 ```sh
 npx wrangler secret put ALERT_KEY -c wrangler.deploy.jsonc

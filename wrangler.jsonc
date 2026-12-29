@@ -17,7 +17,6 @@
   },
   "assets":{"directory":"./dist/dashboard","binding":"ASSETS","run_worker_first":true},
   "d1_databases":[{"binding":"DB","database_name":"yellowbird","database_id":"REPLACE_WITH_D1_ID","migrations_dir":"migrations"}],
-  "r2_buckets":[{"binding":"BINARIES","bucket_name":"yellowbird-releases"}],
   "queues":{
     "producers":[{"binding":"EVENTS","queue":"yellowbird-events"}],
     "consumers":[{"queue":"yellowbird-events","max_batch_size":50,"max_batch_timeout":2,"max_retries":8,"dead_letter_queue":"yellowbird-dead"}]

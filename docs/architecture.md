@@ -19,7 +19,7 @@ Only a managed agent reads its last accepted remote configuration. At startup an
 
 The versioned HTTPS contract separates the agent from the service implementation:
 
-- Current: a Worker serves protected static assets and admin APIs on one hostname, and enrollment, downloads and agent endpoints on a second. D1 stores configuration, token hashes and alert history. Queues buffers events, R2 stores release binaries and a scheduled handler checks health. See [deployment](dashboard.md).
+- [Cloudflare](dashboard.md): a Worker serves protected static assets and admin APIs on one hostname, and enrollment, bundled agent binaries and agent endpoints on a second. D1 stores configuration, token hashes and alert history. Queues buffers events and a scheduled handler checks health.
 - Planned: an on-prem service implementing the same contract.
 
 ## Security boundaries

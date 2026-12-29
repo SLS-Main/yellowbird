@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 const path = 'dist/release.json'
 const tag = process.env.YELLOWBIRD_RELEASE
 let hashes
@@ -15,6 +16,17 @@ if (tag) {
 for (const arch of ['amd64', 'arm64']) {
   if (typeof hashes[arch] !== 'string' || !/^[a-f0-9]{64}$/.test(hashes[arch]))
     throw Error(`Missing ${arch} digest`)
+  if (!tag) {
+    const binary = `dist/agents/canary-linux-${arch}`
+    const bytes = readFileSync(binary)
+    if (
+      bytes.length > 25 * 1024 * 1024 ||
+      createHash('sha256').update(bytes).digest('hex') !== hashes[arch]
+    )
+      throw Error(`Invalid ${arch} binary. Run npm run release before rebuilding.`)
+    mkdirSync('dist/dashboard/downloads', { recursive: true })
+    copyFileSync(binary, `dist/dashboard/downloads/${hashes[arch]}`)
+  }
 }
 const unit = readFileSync('packaging/systemd/canary.service', 'utf8')
 const template = readFileSync('packaging/install.sh', 'utf8').replace('@UNIT@', unit)

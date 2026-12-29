@@ -33,9 +33,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - run: npm run check
+      - run: npm run deploy:check
       - run: npm test
-      - run: npx wrangler deploy --dry-run --outdir dist/worker
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui

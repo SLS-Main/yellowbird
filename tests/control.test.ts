@@ -15,7 +15,8 @@ import {
 import { respond, route } from '../worker/index.ts'
 import { agents, alertContext, scanContext, type Env } from '../worker/api.ts'
 import actions from '../internal/events/actions.json' with { type: 'json' }
-import { command, digest, installScript } from '../worker/installer.ts'
+import { bundled, command, digest, installScript, release } from '../worker/installer.ts'
+import { createHash } from 'node:crypto'
 
 test('service allowlist and valid wire configuration', () => {
   const raw = {
@@ -266,6 +267,29 @@ test('alert context includes configured names and omits unknown paths, payloads 
     },
   )
   assert.equal(alertContext(c, 'https', 'http_request', { method: 'UNRECOGNIZED' }).http_method, null)
+})
+
+test('agent route serves only the two pinned Worker assets', { skip: !bundled }, async () => {
+  const env = {
+    AGENT_HOST: 'agents.fleet.test',
+    ADMIN_HOST: 'console.fleet.test',
+    ASSETS: {
+      fetch: (url: string) => new Response(readFileSync('dist/dashboard' + new URL(url).pathname)),
+    },
+  } as unknown as Env
+  for (const hash of Object.values(release!)) {
+    const res = await route(new Request(`https://agents.fleet.test/downloads/${hash}`), env)
+    assert.equal(
+      createHash('sha256')
+        .update(new Uint8Array(await res.arrayBuffer()))
+        .digest('hex'),
+      hash,
+    )
+  }
+  const missing = await respond(() =>
+    route(new Request('https://agents.fleet.test/downloads/index.html'), env),
+  )
+  assert.equal(missing.status, 404)
 })
 
 test('production admin assets and API require Access, and the agent host cannot serve them', async () => {

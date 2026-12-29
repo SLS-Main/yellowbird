@@ -1,4 +1,4 @@
-import { command, digest, installScript, release, secret } from './installer.ts'
+import { bundled, command, digest, installScript, release, secret } from './installer.ts'
 import { configured, dispatch, endpoints, manage } from './endpoints.ts'
 import {
   configuration,
@@ -211,13 +211,17 @@ export async function agents(req: Request, env: Env) {
   if (req.method === 'GET' && path.startsWith('/downloads/')) {
     const hash = path.slice('/downloads/'.length)
     requireValue(
-      env.BINARIES && release && [release.amd64, release.arm64].includes(hash),
+      (env.BINARIES || bundled) && release && [release.amd64, release.arm64].includes(hash),
       'Missing release',
       404,
     )
-    const obj = await env.BINARIES.get('agents/' + hash)
-    requireValue(obj, 'Missing binary', 404)
-    return new Response(obj.body, { headers: { 'Content-Type': 'application/octet-stream' } })
+    const object = await env.BINARIES?.get('agents/' + hash)
+    const headers = { 'Content-Type': 'application/octet-stream' }
+    if (object) return new Response(object.body, { headers })
+    requireValue(bundled, 'Missing binary', 404)
+    const asset = await env.ASSETS.fetch(new URL(path, req.url).href)
+    requireValue(asset.status === 200, 'Missing binary', 404)
+    return new Response(asset.body, { headers })
   }
   if (req.method === 'POST' && path === '/v1/enroll') {
     const hash = await bearer(req, 'yb_'),
