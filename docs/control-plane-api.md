@@ -2,11 +2,17 @@
 
 All endpoints require TLS. Agents authenticate with `Authorization: Bearer <token>`, mTLS, or both. Servers must authorize the credential for the agent ID in the path. Use an HTTPS base URL without embedded credentials, query or fragment. The agent does not follow redirects.
 
+## Enrollment
+
+`POST /v1/enroll` on the agent hostname, with `Authorization: Bearer <one-time-token>` and an empty body, returns the agent bootstrap JSON. The bundled Worker requires bearer authentication. It atomically consumes a 15-minute enrollment token and issues a separate credential restricted to that agent. The credential is returned only once. The dashboard never receives it. A new pending token invalidates the preceding token.
+
 ## Upload events
 
 `POST /v1/agents/{agent_id}/events`
 
 The request is a JSON array of up to 100 events. A `2xx` response acknowledges the entire batch. Servers must deduplicate on the globally unique event `id`; agents retry unacknowledged batches.
+
+The Worker accepts a maximum of 8 MiB and responds `202` after enqueueing. It retains the event ID, agent ID, protocol, action, endpoints and timestamps. The queue consumer deduplicates by agent and event ID. The dashboard's bootstrap disables payload capture.
 
 ## Heartbeat
 

@@ -1,0 +1,277 @@
+import { command, digest, installScript, release, secret } from './installer.ts'
+import {
+  configuration,
+  protocols,
+  requireValue,
+  text,
+  validateDraft,
+  offlineAfter,
+  type Alert,
+  type Canary,
+  type Draft,
+} from './model.ts'
+
+export interface Env {
+  DB: D1Database
+  EVENTS: Queue<Alert>
+  BINARIES: R2Bucket
+  ASSETS: Fetcher
+  ADMIN_HOST: string
+  AGENT_HOST: string
+  ACCESS_ISSUER: string
+  ACCESS_AUD: string
+}
+const fields = `id,name,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services`
+type Row = Omit<Canary, 'services'> & { services: string }
+const unpack = (r: Row): Canary => ({ ...r, services: JSON.parse(r.services) })
+const json = Response.json.bind(Response)
+
+async function read(req: Request, max = 16384) {
+  requireValue(req.headers.get('content-type')?.split(';')[0] === 'application/json', 'Expected JSON', 415)
+  requireValue(req.body && Number(req.headers.get('content-length')) <= max, 'Invalid body length', 413)
+  const reader = req.body.getReader()
+  const decoder = new TextDecoder()
+  let input = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    max -= value.byteLength
+    requireValue(max >= 0, 'Request too large', 413)
+    input += decoder.decode(value, { stream: true })
+  }
+  try {
+    return JSON.parse(input + decoder.decode())
+  } catch {
+    requireValue(false, 'Invalid JSON')
+  }
+}
+
+export async function admin(req: Request, env: Env, email: string, local = false) {
+  const { pathname, origin } = new URL(req.url)
+  const db = env.DB,
+    now = Date.now()
+  if (req.method === 'GET' && pathname === '/api/dashboard') {
+    const [fleet, alerts, open, activity] = await db.batch([
+      db.prepare(`SELECT ${fields} FROM canaries ORDER BY created_at DESC`),
+      db.prepare('SELECT * FROM alerts ORDER BY received_at DESC LIMIT 100'),
+      db.prepare('SELECT count(*) n FROM alerts WHERE acknowledged_at IS NULL'),
+      db
+        .prepare(
+          `SELECT received_at/3600000 AS hour, count(*) AS count FROM alerts WHERE received_at >= ? GROUP BY hour`,
+        )
+        .bind(now - 7 * 86400000),
+    ])
+    return json({
+      email,
+      local,
+      now,
+      canaries: (fleet.results as Row[]).map(unpack),
+      alerts: alerts.results,
+      open: (open.results[0] as { n: number }).n,
+      activity: activity.results,
+    })
+  }
+  requireValue(
+    req.headers.get('Origin') === origin && req.headers.get('X-Yellowbird') === '1',
+    'Invalid origin',
+    403,
+  )
+  const ack = pathname.match(/^\/api\/alerts\/([\w-]+)\/([\w-]+)$/)
+  if (req.method === 'POST' && ack) {
+    await db
+      .prepare(
+        'UPDATE alerts SET acknowledged_at=?,acknowledged_by=? WHERE agent_id=? AND id=? AND acknowledged_at IS NULL',
+      )
+      .bind(now, email, ack[1], ack[2])
+      .run()
+    return json({ ok: true })
+  }
+  const path = pathname.match(/^\/api\/canaries(?:\/([\w-]+)(\/token)?)?$/)
+  requireValue(path, 'Unknown route', 404)
+  const id = path[1] || crypto.randomUUID()
+  if (req.method === 'DELETE' && path[1] && !path[2]) {
+    await db.prepare('DELETE FROM canaries WHERE id=?').bind(id).run()
+    return json({ ok: true })
+  }
+  const create = req.method === 'POST' && !path[1]
+  const edit = req.method === 'PUT' && path[1] && !path[2]
+  const rotate = req.method === 'POST' && path[2]
+  requireValue(create || edit || rotate, 'Unknown route', 404)
+  let draft: Draft | undefined
+  if (!rotate) {
+    const body = await read(req)
+    draft = validateDraft(body)
+    const { name, location, services, bind_ip } = draft
+    requireValue(
+      !(await db.prepare('SELECT id FROM canaries WHERE name=? AND id<>?').bind(name, id).first()),
+      'Name already in use',
+      409,
+    )
+    if (edit) {
+      requireValue(Number.isInteger(body.revision), 'Missing revision')
+      const { meta } = await db
+        .prepare(
+          `UPDATE canaries SET name=?,location=?,services=?,bind_ip=?,revision=revision+1 WHERE id=? AND revision=?`,
+        )
+        .bind(name, location, JSON.stringify(services), bind_ip, id, body.revision)
+        .run()
+      requireValue(meta.changes, 'Configuration changed. Reopen this canary.', 409)
+      return json({ ok: true })
+    }
+    requireValue(services.length > 0, 'Select at least one service')
+  }
+  const token = secret('yb_'),
+    hash = await digest(token),
+    expires = now + 15 * 60000
+  const block = await command(`https://${env.AGENT_HOST}`, token)
+  if (draft) {
+    const { name, location, services, bind_ip } = draft
+    await db
+      .prepare(
+        `INSERT INTO canaries(id,name,location,services,bind_ip,created_at,enrollment_hash,expires_at) VALUES(?,?,?,?,?,?,?,?)`,
+      )
+      .bind(id, name, location, JSON.stringify(services), bind_ip, now, hash, expires)
+      .run()
+  } else {
+    const { meta } = await db
+      .prepare('UPDATE canaries SET enrollment_hash=?,expires_at=? WHERE id=? AND enrolled_at IS NULL')
+      .bind(hash, expires, id)
+      .run()
+    requireValue(meta.changes, 'Canary already enrolled or removed', 409)
+  }
+  return json({ id, expires, command: block })
+}
+
+function bearer(req: Request, prefix: string) {
+  const token = req.headers.get('Authorization')?.match(/^Bearer ([a-z]+_[a-f0-9]{64})$/)?.[1]
+  requireValue(token?.startsWith(prefix), 'Unauthorized', 401)
+  return digest(token!)
+}
+
+export async function agents(req: Request, env: Env) {
+  const path = new URL(req.url).pathname,
+    now = Date.now()
+  const origin = `https://${env.AGENT_HOST}`
+  const db = env.DB
+  if (req.method === 'GET' && path === '/install.sh')
+    return new Response(installScript(origin), { headers: { 'Content-Type': 'text/plain' } })
+  if (req.method === 'GET' && path.startsWith('/downloads/')) {
+    const hash = path.slice('/downloads/'.length)
+    requireValue(release && [release.amd64, release.arm64].includes(hash), 'Missing release', 404)
+    const obj = await env.BINARIES.get('agents/' + hash)
+    requireValue(obj, 'Missing binary', 404)
+    return new Response(obj.body, { headers: { 'Content-Type': 'application/octet-stream' } })
+  }
+  if (req.method === 'POST' && path === '/v1/enroll') {
+    const hash = await bearer(req, 'yb_'),
+      credential = secret('agent_')
+    // One conditional write consumes the token, even under concurrent requests.
+    const row = await db
+      .prepare(
+        `UPDATE canaries SET enrollment_hash=NULL,expires_at=NULL,enrolled_at=?,credential_hash=?
+      WHERE enrollment_hash=? AND expires_at>? AND enrolled_at IS NULL RETURNING id`,
+      )
+      .bind(now, await digest(credential), hash, now)
+      .first<{ id: string }>()
+    requireValue(row, 'Invalid or expired enrollment token', 401)
+    return json({
+      version: 1,
+      agent: { id: row.id, capture_bytes: 0 },
+      orchestrator: { url: origin, token: credential, config_poll_interval: '30s' },
+      services: [],
+    })
+  }
+  const match = path.match(/^\/v1\/agents\/([\w-]+)\/(configuration|heartbeat|events)$/)
+  requireValue(match, 'Unknown route', 404)
+  const [, id, action] = match
+  const hash = await bearer(req, 'agent_')
+  const row = await db
+    .prepare(`SELECT ${fields} FROM canaries WHERE id=? AND credential_hash=?`)
+    .bind(id, hash)
+    .first<Row>()
+  requireValue(row, 'Unauthorized', 401)
+  if (req.method === 'GET' && action === 'configuration') {
+    const headers = { ETag: `"${row.revision}"` }
+    if (req.headers.get('If-None-Match') === headers.ETag)
+      return new Response(null, { status: 304, headers })
+    return json(configuration(unpack(row)), { headers })
+  }
+  if (req.method === 'POST' && action === 'heartbeat') {
+    const h = await read(req)
+    requireValue(
+      h?.agent_id === id && Number.isInteger(h.service_count) && h.service_count >= 0,
+      'Invalid heartbeat',
+    )
+    await db
+      .prepare(
+        `UPDATE canaries SET last_seen=?,offline_since=NULL,version=?,architecture=?,applied_revision=?,running_services=? WHERE id=?`,
+      )
+      .bind(
+        now,
+        text(h.version, 100, 'version'),
+        text(h.architecture, 32, 'architecture'),
+        text(h.config_revision ?? '', 64, 'revision'),
+        h.service_count,
+        id,
+      )
+      .run()
+    return new Response(null, { status: 204 })
+  }
+  if (req.method === 'POST' && action === 'events') {
+    const batch = await read(req, 8 * 1024 * 1024)
+    requireValue(Array.isArray(batch) && batch.length > 0 && batch.length <= 100, 'Invalid batch')
+    const items = batch.map((e) => {
+      const at = Date.parse(e?.occurred_at)
+      requireValue(
+        e?.agent_id === id &&
+          typeof e.id === 'string' &&
+          /^[\w-]{1,80}$/.test(e.id) &&
+          typeof e.service === 'string' &&
+          Object.hasOwn(protocols, e.service) &&
+          ['http_request', 'connection'].includes(e.action) &&
+          Number.isFinite(at),
+        'Invalid event',
+      )
+      // Explicit projection: no raw payloads, paths or request headers in storage.
+      const body: Alert = {
+        agent_id: id,
+        id: e.id,
+        protocol: e.service,
+        action: e.action,
+        source: text(e.remote_addr, 128, 'source'),
+        destination: text(e.local_addr, 128, 'destination'),
+        occurred_at: at,
+        received_at: now,
+        acknowledged_at: null,
+        acknowledged_by: null,
+      }
+      return { body }
+    })
+    await env.EVENTS.sendBatch(items)
+    return new Response(null, { status: 202 })
+  }
+  return new Response(null, { status: 405 })
+}
+
+export async function consume(batch: MessageBatch<Alert>, env: Env) {
+  await env.DB.batch(
+    batch.messages.map(({ body: a }) =>
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at)
+     SELECT id,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
+      ).bind(a.id, a.protocol, a.action, a.source, a.destination, a.occurred_at, a.received_at, a.agent_id),
+    ),
+  )
+}
+export async function maintain(env: Env) {
+  const now = Date.now()
+  await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE canaries SET offline_since=? WHERE offline_since IS NULL AND COALESCE(last_seen,enrolled_at)<?',
+    ).bind(now, now - offlineAfter),
+    env.DB.prepare('UPDATE canaries SET enrollment_hash=NULL,expires_at=NULL WHERE expires_at<=?').bind(
+      now,
+    ),
+    env.DB.prepare('DELETE FROM alerts WHERE received_at<?').bind(now - 30 * 86400000),
+  ])
+}

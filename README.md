@@ -1,8 +1,21 @@
-# Canary
+# Yellowbird
 
 Canary is a Linux-first deception agent for detecting unexpected access to services that should never receive legitimate traffic. The agent is a single Go binary, runs standalone, and can connect to either an on-premises or cloud-hosted orchestrator.
 
-This repository contains the agent and its control-plane client for controlled lab evaluation. The dashboard, orchestrator server, offline notifications and signed updater are planned.
+This repository contains a Linux agent and a single-workspace management dashboard for controlled lab evaluation. The dashboard supports configuration, one-time enrollment, heartbeats, interaction and offline alerts, and acknowledgment.
+
+## Dashboard
+
+With Node.js 24, npm, Git and Go installed, start an isolated preview:
+
+```sh
+npm ci
+npm run dev
+```
+
+Visit `http://127.0.0.1:8787`. The local preview has sample canaries and alert history. Never expose the preview to the network. It runs without authentication. The production dashboard starts empty.
+
+For a real deployment follow the [dashboard setup guide](docs/dashboard.md). On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the canary is online **and** its configuration has synced.
 
 ## Current capabilities
 
@@ -113,7 +126,7 @@ See [standalone configuration](docs/standalone-configuration.md), [the architect
 
 ## Project status
 
-The immediate roadmap is protocol conformance, enrollment and credential rotation, an on-prem orchestrator, a Cloudflare-native orchestrator, signed releases/updates, packaging, observability, and adversarial testing. The control-plane API is deliberately independent of its implementation so both orchestrators can coexist.
+The first dashboard runs on Cloudflare Workers, D1, Queues and R2. On-prem orchestration, outbound dashboard notification rules, credential rotation, signed automatic updates and more complete protocol implementations remain planned.
 
 ## License
 

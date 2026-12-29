@@ -1,0 +1,418 @@
+import { useEffect, useRef, useState } from 'react'
+import { ArrowRight, Check, Copy, KeyRound, Pencil, Terminal, Trash2, X } from 'lucide-react'
+import {
+  protocols,
+  status,
+  type Canary,
+  type Service,
+  type Protocol,
+  type Snapshot,
+  type Alert,
+  type Installation,
+} from '../worker/model'
+import { agent, request, title } from './api'
+
+export type Modal =
+  | { kind: 'edit'; canary?: Canary }
+  | { kind: 'canary' | 'delete'; canary: Canary }
+  | { kind: 'install'; install: Installation }
+  | { kind: 'guide' }
+  | { kind: 'alert'; alert: Alert }
+type Props = {
+  modal: Modal
+  data: Snapshot
+  open: (m: Modal) => void
+  close: () => void
+  refresh: () => Promise<void>
+}
+const types = Object.keys(protocols) as Protocol[]
+const date = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : 'Never')
+
+export function Dialogs({ modal, data, open, close, refresh }: Props) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const initial = modal.kind === 'edit' ? modal.canary : undefined
+  const original = 'canary' in modal ? modal.canary : undefined
+  const canary = data.canaries.find((c) => c.id === original?.id) ?? original
+  const [name, setName] = useState(initial?.name ?? '')
+  const [location, setLocation] = useState(initial?.location ?? '')
+  const [address, setAddress] = useState(initial?.bind_ip ?? '0.0.0.0')
+  const [services, setServices] = useState<Service[]>(
+    initial?.services ?? [
+      { type: 'http', port: 8080 },
+      { type: 'ssh', port: 2222 },
+    ],
+  )
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const d = ref.current!
+    d.showModal()
+    return () => d.close()
+  }, [])
+  async function run(action: () => Promise<void>) {
+    setError('')
+    setBusy(true)
+    try {
+      await action()
+      await refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const regenerate = (id: string) =>
+    run(async () => {
+      const install = await request<Installation>(`canaries/${id}/token`, 'POST')
+      setCopied(false)
+      open({ kind: 'install', install })
+    })
+  function change(type: Protocol, patch: Partial<Service>) {
+    setServices(services.map((s) => (s.type === type ? { ...s, ...patch } : s)))
+  }
+  const a = modal.kind === 'alert' ? modal.alert : null
+  const install = modal.kind === 'install' ? modal.install : null
+  const registered = install && data.canaries.find((c) => c.id === install.id)?.enrolled_at
+  const heading = {
+    edit: initial ? 'Edit canary' : 'Add canary',
+    canary: canary?.name,
+    delete: 'Delete canary?',
+    install: 'Install on Linux',
+    guide: 'Deployment guide',
+    alert: a && title(a),
+  }
+  return (
+    <dialog
+      ref={ref}
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) close()
+      }}
+      aria-labelledby="dialog-title"
+    >
+      <div className="dialog-title">
+        <h2 id="dialog-title">{heading[modal.kind]}</h2>
+        <button className="icon" aria-label="Close" disabled={busy} onClick={close}>
+          <X />
+        </button>
+      </div>
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+      {modal.kind === 'edit' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            run(async () => {
+              const body = { name, location, bind_ip: address, services, revision: initial?.revision }
+              if (initial) {
+                await request('canaries/' + initial.id, 'PUT', body)
+                close()
+              } else
+                open({ kind: 'install', install: await request<Installation>('canaries', 'POST', body) })
+            })
+          }}
+        >
+          <div className="fields">
+            <label>
+              Canary name
+              <input
+                required
+                maxLength={64}
+                placeholder="e.g. office-nas"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <label>
+              Location
+              <input
+                placeholder="e.g. London HQ"
+                maxLength={80}
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+              />
+            </label>
+          </div>
+          <label>
+            Listen address
+            <input required value={address} onChange={(e) => setAddress(e.target.value)} />
+          </label>
+          <p>Use an IPv4 address on the host, or 0.0.0.0 for all interfaces.</p>
+          <div className="service-title">
+            <h3>Decoy services</h3>
+            <span>{services.length} selected</span>
+          </div>
+          <div className="service-grid">
+            {types.map((type) => {
+              const service = services.find((s) => s.type === type)
+              const [label, port] = protocols[type]
+              return (
+                <div key={type} className={service ? 'checked' : ''}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!service}
+                      onChange={() =>
+                        setServices(
+                          service ? services.filter((s) => s !== service) : [...services, { type, port }],
+                        )
+                      }
+                    />
+                    {label}
+                  </label>
+                  <input
+                    aria-label={label + ' port'}
+                    type="number"
+                    min="1"
+                    max="65535"
+                    required
+                    disabled={!service}
+                    value={service?.port || (!service ? port : '')}
+                    onChange={(e) => change(type, { port: Number(e.target.value) })}
+                  />
+                </div>
+              )
+            })}
+          </div>
+          <p>Choose unused ports. Avoid the port used for your SSH session.</p>
+          {services.some((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type)) && (
+            <details>
+              <summary>Customize banners</summary>
+              {services
+                .filter((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type))
+                .map((s) => (
+                  <label key={s.type}>
+                    {protocols[s.type][0]}
+                    <input
+                      placeholder="Default banner"
+                      maxLength={200}
+                      value={s.banner || ''}
+                      onChange={(e) => change(s.type, { banner: e.target.value })}
+                    />
+                  </label>
+                ))}
+            </details>
+          )}
+          {initial && !services.length && <p className="warning">Saving will disable every listener.</p>}
+          <footer>
+            <button type="button" disabled={busy} onClick={close}>
+              Cancel
+            </button>
+            <button className="primary" disabled={busy || (!initial && !services.length)}>
+              {initial ? 'Save changes' : 'Create canary'}
+              <ArrowRight />
+            </button>
+          </footer>
+        </form>
+      )}
+      {install && (
+        <>
+          {registered ? (
+            <p className="success">
+              <Check />
+              Enrolled. Check the canary for its first heartbeat.
+            </p>
+          ) : (
+            <>
+              <p>
+                Paste this block into a Bash terminal on a new Linux host with sudo, systemd and curl.
+                Supports x86_64 and ARM64.
+              </p>
+              {data.local && (
+                <p className="warning">
+                  Local preview. Use a deployed HTTPS endpoint for installation on a separate machine.
+                </p>
+              )}
+              <div className="code">
+                <strong>
+                  <Terminal />
+                  Bash
+                </strong>
+                <pre>{install.command}</pre>
+              </div>
+              <p>
+                <KeyRound /> One-time token · expires {date(install.expires)}. Keep this command private. It
+                cannot be retrieved after closing.
+              </p>
+            </>
+          )}
+          <footer>
+            <button onClick={close}>Done</button>
+            {!registered &&
+              (data.now >= install.expires ? (
+                <button className="primary" onClick={() => regenerate(install.id)}>
+                  New token
+                </button>
+              ) : (
+                <button
+                  className="primary"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(install.command)
+                      setCopied(true)
+                    } catch {
+                      setError('Clipboard unavailable. Select and copy the full Bash block.')
+                    }
+                  }}
+                >
+                  {copied ? (
+                    <>
+                      <Check />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy />
+                      Copy command
+                    </>
+                  )}
+                </button>
+              ))}
+          </footer>
+        </>
+      )}
+      {modal.kind === 'canary' && canary && (
+        <>
+          <dl>
+            <dt>Status</dt>
+            <dd>{status(canary, data.now)}</dd>
+            <dt>Location</dt>
+            <dd>{canary.location || '—'}</dd>
+            <dt>Listen address</dt>
+            <dd>{canary.bind_ip}</dd>
+            <dt>Last heartbeat</dt>
+            <dd>{date(canary.last_seen)}</dd>
+            <dt>Agent</dt>
+            <dd>{canary.version ? `${canary.version} · ${canary.architecture}` : 'Awaiting heartbeat'}</dd>
+            <dt>Configuration</dt>
+            <dd>
+              {canary.applied_revision === String(canary.revision)
+                ? `Synced · ${canary.running_services} running`
+                : `Revision ${canary.revision} pending`}
+            </dd>
+          </dl>
+          <h3>Configured services</h3>
+          <div className="tags">
+            {canary.services.map((s) => (
+              <span key={s.type}>
+                {protocols[s.type][0]} :{s.port}
+              </span>
+            ))}
+            {!canary.services.length && 'None'}
+          </div>
+          {!canary.enrolled_at && (
+            <p>Generating a new token invalidates the previous installation command.</p>
+          )}
+          <footer>
+            <button className="danger left" onClick={() => open({ kind: 'delete', canary })}>
+              <Trash2 />
+              Delete
+            </button>
+            {!canary.enrolled_at && (
+              <button disabled={busy} onClick={() => regenerate(canary.id)}>
+                <KeyRound />
+                New token
+              </button>
+            )}
+            <button className="primary" onClick={() => open({ kind: 'edit', canary })}>
+              <Pencil />
+              Edit
+            </button>
+          </footer>
+        </>
+      )}
+      {modal.kind === 'delete' && canary && (
+        <>
+          <p>
+            This revokes access for <b>{canary.name}</b> and removes its alerts. Stop the Linux service
+            separately. It will keep listening with its last configuration until stopped.
+          </p>
+          <footer>
+            <button onClick={close}>Cancel</button>
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await request('canaries/' + canary.id, 'DELETE')
+                  close()
+                })
+              }
+            >
+              Delete canary
+            </button>
+          </footer>
+        </>
+      )}
+      {a && (
+        <>
+          <dl>
+            <dt>Canary</dt>
+            <dd>{agent(data, a)?.name}</dd>
+            <dt>Location</dt>
+            <dd>{agent(data, a)?.location || '—'}</dd>
+            <dt>Source</dt>
+            <dd>{a.source || '—'}</dd>
+            <dt>Destination</dt>
+            <dd>{a.destination || '—'}</dd>
+            <dt>Occurred</dt>
+            <dd>{date(a.occurred_at)}</dd>
+            <dt>Received</dt>
+            <dd>{date(a.received_at)}</dd>
+            <dt>Status</dt>
+            <dd>{a.acknowledged_at ? `Acknowledged by ${a.acknowledged_by || 'admin'}` : 'Open'}</dd>
+          </dl>
+          <footer>
+            <button onClick={close}>Close</button>
+            {!a.acknowledged_at && (
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await request(`alerts/${a.agent_id}/${a.id}`, 'POST')
+                    close()
+                  })
+                }
+              >
+                <Check />
+                Acknowledge
+              </button>
+            )}
+          </footer>
+        </>
+      )}
+      {modal.kind === 'guide' && (
+        <>
+          <h3>1. Configure a canary</h3>
+          <p>
+            Choose an isolated Linux host. Select decoy services and unused ports on a reachable interface.
+            Keep production data and credentials off the host.
+          </p>
+          <h3>2. Install and enroll</h3>
+          <p>
+            Paste the generated command into Bash within 15 minutes. It verifies and installs the agent,
+            creates a dedicated account and starts the systemd service. A pending canary can issue a
+            replacement token.
+          </p>
+          <h3>3. Verify the connection</h3>
+          <p>
+            Look for an online status and a synced configuration within a minute. Check{' '}
+            <code>journalctl -u canary</code> on the host if a listener does not start. An agent missing for
+            over two minutes triggers an offline alert.
+          </p>
+          <footer>
+            <button className="primary" onClick={() => open({ kind: 'edit' })}>
+              Add canary
+              <ArrowRight />
+            </button>
+          </footer>
+        </>
+      )}
+    </dialog>
+  )
+}

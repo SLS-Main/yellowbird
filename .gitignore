@@ -4,3 +4,10 @@
 *.log
 *.pid
 coverage.out
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+wrangler.deploy.jsonc
+test-results/
+playwright-report/

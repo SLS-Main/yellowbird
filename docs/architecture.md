@@ -17,23 +17,20 @@ Only a managed agent reads its last accepted remote configuration. At startup an
 
 ## Control planes
 
-The same versioned HTTPS contract supports two deployments:
+The versioned HTTPS contract separates the agent from the service implementation:
 
-- On-premises: a conventional API service, PostgreSQL, queue, and object storage. A single-node package can initially combine these components.
-- Cloudflare: Workers for the API, D1 for tenants/agents/configuration, Queues for alert ingestion and fan-out, Durable Objects where per-agent coordination is needed, R2 for signed release artifacts, and Pages for the console.
-
-Cloudflare D1 is the database product (not D2). Alert bodies should enter Queues before downstream notification processing; D1 should store indexed alert records and state, not act as a high-volume queue.
+- Current: a Worker serves protected static assets and admin APIs on one hostname, and enrollment, downloads and agent endpoints on a second. D1 stores configuration, token hashes and alert history. Queues buffers events, R2 stores release binaries and a scheduled handler checks health. See [deployment](dashboard.md).
+- Planned: an on-prem service implementing the same contract.
 
 ## Security boundaries
 
-- Enrollment and credential rotation will use short-lived one-time enrollment tokens and per-agent credentials.
-- Bearer tokens are supported in this slice; mTLS can be enabled now and should be preferred for managed deployments.
+- Enrollment exchanges a short-lived, single-use token for a scoped bearer credential. mTLS support is available in the Go client for compatible servers.
 - Binary updates will not execute arbitrary control-plane payloads. The planned updater requires signed manifests, digest verification, staged replacement, rollback, and an explicit local update policy.
-- Orchestrator offline detection is server-side: a scheduled Worker or on-prem scheduler compares the last accepted heartbeat against tenant policy and emits one state-transition alert.
+- Offline detection compares the last accepted heartbeat or enrollment time to a two-minute threshold. A D1 trigger emits one alert per offline transition.
 
 ## Delivery phases
 
-1. Harden the agent: protocol state machines, limits, metrics, fuzzing, package/release automation, and enrollment.
-2. Implement the control-plane API, tenancy/RBAC, offline detection, notification routing, audit log, and fleet configuration.
+1. Harden the agent: protocol state machines, limits, metrics, fuzzing and release automation.
+2. Extend the control plane with tenancy/RBAC, notification routing, credential rotation and audit history.
 3. Ship both Cloudflare and on-prem deployments behind conformance tests for the same API.
 4. Add signed unattended updates, high availability, SIEM/webhook integrations, and long-term retention controls.
