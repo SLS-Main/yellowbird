@@ -859,6 +859,284 @@ body:has(dialog[open]) {
   font-size: 22px;
   overflow-wrap: anywhere;
 }
+.mode-switch,
+.service-tabs,
+.file-head,
+.file-empty > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mode-switch {
+  margin-left: auto;
+  padding: 3px;
+  background: #f0f2f5;
+  border-radius: 9px;
+  gap: 2px;
+}
+.mode-switch button,
+.service-tabs button,
+.file-empty button,
+.add-file {
+  border-radius: 7px;
+  padding: 7px 11px;
+  font-size: 12px;
+  color: #596171;
+  font-weight: 570;
+}
+.mode-switch button[aria-pressed='true'] {
+  background: white;
+  color: #191d24;
+  box-shadow: 0 1px 4px #13181f1c;
+}
+dialog.advanced-dialog {
+  width: min(1020px, 95vw);
+}
+.advanced-dialog .config-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+  gap: 24px;
+}
+.custom-panel {
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+  min-width: 0;
+}
+dialog .custom-panel h3 {
+  margin: 0;
+}
+.service-tabs {
+  margin: 13px 0 18px;
+}
+.service-tabs button,
+.file-empty button,
+.add-file {
+  border: 1px solid var(--line);
+  background: white;
+}
+.service-tabs button:hover,
+.file-empty button:hover,
+.add-file:hover,
+.file-list button:hover {
+  background: #f6f7f9;
+}
+.service-tabs [aria-pressed='true'],
+.service-tabs [aria-pressed='true']:hover {
+  background: #20252e;
+  border-color: #20252e;
+  color: white;
+}
+.service-tabs span {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.service-tabs [aria-pressed='true'] span {
+  color: var(--yellow);
+}
+.custom-settings {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.custom-settings .fields,
+.custom-settings p {
+  margin: 0;
+}
+.custom-settings small {
+  font-size: 11px;
+  font-weight: 460;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.custom-settings select,
+.custom-settings textarea {
+  display: block;
+  width: 100%;
+  background: white;
+  color: #424a58;
+  border: 1px solid #dfe2e7;
+  border-radius: 7px;
+  font:
+    400 13px Inter,
+    Arial,
+    sans-serif;
+  line-height: 1.55;
+  padding: 8px 10px;
+  margin-top: 7px;
+  resize: vertical;
+}
+.custom-settings select {
+  height: 38px;
+}
+.file-head {
+  gap: 9px;
+}
+.file-head button {
+  margin-left: auto;
+  font-size: 12px;
+  gap: 5px;
+}
+.file-head svg,
+.file-list svg {
+  width: 15px;
+  height: 15px;
+}
+.file-head .add-file {
+  background: var(--yellow);
+  color: #191909;
+  border-color: #efc338;
+}
+.file-empty,
+.page-preview {
+  background: #f8f9fb;
+  border: 1px dashed #d5d9e1;
+  border-radius: 10px;
+  padding: 22px;
+}
+.file-empty {
+  text-align: center;
+}
+.file-empty > svg {
+  width: 34px;
+  height: 34px;
+  color: #be9013;
+  margin-bottom: 9px;
+}
+.file-empty strong,
+.page-preview strong {
+  display: block;
+}
+.file-empty p,
+.page-preview p {
+  margin: 7px 0 14px;
+}
+.file-empty > div {
+  justify-content: center;
+}
+.page-preview {
+  overflow-wrap: anywhere;
+}
+.page-preview strong {
+  font-size: 19px;
+  border-bottom: 1px solid var(--line);
+  padding: 16px 0 10px;
+}
+.page-preview p {
+  white-space: pre-wrap;
+  margin-bottom: 0;
+}
+.file-list {
+  max-height: 126px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.file-list button {
+  width: 100%;
+  padding: 9px 10px;
+  justify-content: flex-start;
+  font-size: 12px;
+  text-align: left;
+  color: #434c5c;
+}
+.file-list button[aria-pressed='true'] {
+  background: #fff7d8;
+  color: #503f08;
+}
+.file-list span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.file-list small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.file-edit {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.file-edit .fields {
+  grid-template-columns: minmax(0, 1.45fr) minmax(145px, 1fr);
+}
+.file-edit textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+.file-edit .danger {
+  color: #b63436;
+}
+.custom-settings .file-note {
+  padding: 10px 12px;
+  background: #f6f7f9;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.custom-settings .identity-preview {
+  overflow-wrap: anywhere;
+  background: #f6f7f9;
+  padding: 8px 11px;
+  border-radius: 6px;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+}
+.advanced-dialog footer {
+  position: sticky;
+  bottom: -24px;
+  background: white;
+  margin-bottom: -24px;
+  padding-bottom: 24px;
+  z-index: 1;
+}
+@media (max-width: 900px) {
+  dialog.advanced-dialog {
+    width: min(550px, 95vw);
+  }
+  .advanced-dialog .config-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .custom-panel {
+    padding: 18px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 720px) {
+  .advanced-dialog footer {
+    bottom: -18px;
+    margin-bottom: -18px;
+    padding-bottom: 18px;
+  }
+}
+@media (max-width: 500px) {
+  .dialog-title {
+    flex-wrap: wrap;
+  }
+  .mode-switch {
+    order: 3;
+    width: 100%;
+  }
+  .mode-switch button {
+    flex: 1;
+  }
+  .file-edit .fields,
+  .custom-settings .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .file-head {
+    gap: 5px;
+  }
+  .file-head h3 {
+    font-size: 13px;
+  }
+  .file-head button {
+    padding: 6px;
+  }
+}
 dialog h3 {
   margin-top: 21px;
 }

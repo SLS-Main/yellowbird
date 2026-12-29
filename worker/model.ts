@@ -9,8 +9,26 @@ export const protocols = {
   mssql: ['MS SQL', 1433],
 } as const
 export type Protocol = keyof typeof protocols
-export type Service = { type: Protocol; port: number; banner?: string }
-export type Draft = { name: string; location: string; bind_ip: string; services: Service[] }
+export type DecoyFile = { path: string; content: string; modified?: string }
+export type Service = {
+  type: Protocol
+  port: number
+  banner?: string
+  hostname?: string
+  files?: DecoyFile[]
+  share?: string
+  page?: { title?: string; message?: string; status?: number }
+  tls_name?: string
+  server_version?: string
+  rdp_security?: string
+}
+export type Draft = {
+  name: string
+  location: string
+  hostname?: string
+  bind_ip: string
+  services: Service[]
+}
 export type Canary = Draft & {
   id: string
   revision: number
@@ -27,6 +45,7 @@ export type Alert = {
   id: string
   protocol: Protocol | 'health'
   action: string
+  decoy_path?: string | null
   source: string
   destination: string
   occurred_at: number
@@ -67,10 +86,140 @@ export function text(value: unknown, max: number, field: string): string {
   )
   return value.trim()
 }
+const validName = (v: string) => /^[A-Za-z0-9_][A-Za-z0-9_. ()-]{0,63}$/.test(v) && !/[. ]$/.test(v)
+export const byteSize = (v: string) => new TextEncoder().encode(v).length
+function content(value: string, max: number, label: string) {
+  requireValue(
+    typeof value === 'string' && !value.includes('\0') && byteSize(value) <= max,
+    `${label} must be text up to ${max} bytes`,
+  )
+  return value
+}
+
+export function supportsHostname(type: Protocol) {
+  return ['http', 'https', 'ftp', 'smb', 'ssh'].includes(type)
+}
+export function validateHostname(value: unknown) {
+  const host = text(value ?? '', 253, 'hostname')
+  requireValue(
+    !host || host.split('.').every((label) => /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label)),
+    'Enter a hostname such as files-01.example.test',
+  )
+  return host
+}
+export function greeting(type: Protocol, banner: string, host: string) {
+  const line =
+    banner || (type === 'ftp' ? '220 FTP Server ready.' : 'SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6')
+  if (!host) return line
+  if (line.includes('{hostname}')) return line.replaceAll('{hostname}', host)
+  return type === 'ftp' ? `220 ${host} ${line.replace(/^220 /, '')}` : `${line} ${host}`
+}
+export function validateService(s: Service, inherited = ''): Service {
+  const { type, port } = s
+  const service: Service = { type, port }
+  const banner = text(s.banner ?? '', 200, 'banner')
+  requireValue(!banner || ['http', 'https', 'ssh', 'ftp'].includes(type), 'Unsupported banner')
+  if (banner) service.banner = banner
+  const override = validateHostname(s.hostname)
+  if (override) {
+    requireValue(supportsHostname(type), 'This service does not advertise a hostname')
+    service.hostname = override
+  }
+  if ((type === 'ftp' || type === 'ssh') && (override || inherited)) {
+    requireValue(
+      byteSize(greeting(type, banner, override || inherited)) <= (type === 'ssh' ? 253 : 510),
+      `Shorten the ${protocols[type][0]} greeting or hostname`,
+    )
+  }
+  if (s.files !== undefined) {
+    requireValue(
+      ['ftp', 'smb'].includes(type) && Array.isArray(s.files) && s.files.length <= 16,
+      'FTP and SMB support up to 16 files each',
+    )
+    const files = new Set<string>(),
+      folders = new Set<string>()
+    let bytes = 0
+    const items = s.files.map((file, i) => {
+      const label = `${protocols[type][0]} file ${i + 1}`
+      const path = text(file?.path, 180, `${label} path`)
+      const parts = path.split('/')
+      requireValue(
+        parts.length <= 4 && parts.every(validName),
+        `${label}: use a filename and up to three folders. Start each name with a letter, digit or underscore.`,
+      )
+      const key = path.toLowerCase()
+      for (let j = 1; j < parts.length; j++) {
+        const dir = parts.slice(0, j).join('/').toLowerCase()
+        requireValue(!files.has(dir), `${label}: ${dir} is already a file`)
+        folders.add(dir)
+      }
+      requireValue(!files.has(key) && !folders.has(key), `${label}: duplicate or conflicting path ${path}`)
+      files.add(key)
+      const body = content(file.content, 4096, label)
+      bytes += byteSize(body)
+      requireValue(bytes <= 16384, `${protocols[type][0]} file contents exceed 16 KiB`)
+      const modified = text(file.modified ?? '', 10, 'modification date')
+      if (modified)
+        requireValue(
+          /^\d{4}-\d\d-\d\d$/.test(modified) &&
+            modified >= '1980-01-01' &&
+            Number.isFinite(Date.parse(modified)) &&
+            new Date(modified).toISOString().startsWith(modified),
+          `${label}: enter a valid date from 1980 onward`,
+        )
+      return { path, content: body, ...(modified && { modified }) }
+    })
+    if (items.length) service.files = items
+  }
+  const share = text(s.share ?? '', 64, 'share name')
+  if (share) {
+    requireValue(
+      type === 'smb' && service.files && validName(share),
+      'Use a valid SMB share name and add at least one file',
+    )
+    service.share = share
+  }
+  if (s.page !== undefined) {
+    requireValue(
+      (type === 'http' || type === 'https') &&
+        s.page &&
+        typeof s.page === 'object' &&
+        !Array.isArray(s.page),
+      'Invalid page settings',
+    )
+    const title = content(text(s.page.title ?? '', 160, 'page title'), 160, 'Page title')
+    const message = content(s.page.message ?? '', 4096, 'Page message')
+    const status = s.page.status ?? 200
+    requireValue([200, 403, 404, 503].includes(status), 'Invalid HTTP status')
+    if (title || message || status !== 200) service.page = { title, message, status }
+  }
+  const host = validateHostname(s.tls_name)
+  if (host) {
+    requireValue(type === 'https', 'Certificate name requires HTTPS')
+    service.tls_name = host
+  }
+  const version = text(s.server_version ?? '', 63, 'database version')
+  if (version) {
+    requireValue(
+      (type === 'mysql' && /^[0-9][a-zA-Z0-9._+-]{0,62}$/.test(version)) ||
+        (type === 'mssql' && /^\d{1,2}\.\d{1,2}\.\d{1,4}$/.test(version)),
+      `Invalid ${protocols[type][0]} version`,
+    )
+    service.server_version = version
+  }
+  const security = text(s.rdp_security ?? '', 3, 'RDP security')
+  if (security) {
+    requireValue(type === 'rdp' && ['tls', 'nla'].includes(security), 'Invalid RDP security requirement')
+    service.rdp_security = security
+  }
+  return service
+}
+
 export function validateDraft(data: Draft): Draft {
   const name = text(data?.name, 64, 'name')
   requireValue(name, 'Enter a canary name')
   const location = text(data.location, 80, 'location')
+  const hostname = validateHostname(data.hostname)
   const bind_ip = text(data.bind_ip, 15, 'bind address')
   const parts = bind_ip.split('.')
   requireValue(
@@ -91,22 +240,22 @@ export function validateDraft(data: Draft): Draft {
     )
     kinds.add(s.type)
     ports.add(s.port)
-    const banner = text(s.banner ?? '', 200, 'banner')
-    requireValue(!banner || ['http', 'https', 'ssh', 'ftp'].includes(s.type), 'Unsupported banner')
-    return { type: s.type, port: s.port, ...(banner && { banner }) }
+    return validateService(s, hostname)
   })
-  return { name, location, bind_ip, services }
+  return { name, location, hostname, bind_ip, services }
 }
 export function configuration(c: Canary) {
   return {
     version: 1,
     revision: String(c.revision),
     capture_bytes: 0,
-    services: c.services.map(({ type, port, banner }) => ({
+    services: c.services.map(({ type, port, banner, ...settings }) => ({
       id: type,
       type,
       listen: `${c.bind_ip}:${port}`,
       banner,
+      ...(c.hostname && supportsHostname(type) && { hostname: c.hostname }),
+      ...settings,
       metadata: { location: c.location },
     })),
   }

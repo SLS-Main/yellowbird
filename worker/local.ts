@@ -53,7 +53,9 @@ async function sample(db: D1Database) {
         const at = h === 0 ? now - [2, 8, 23, 34, 47][j] * 60000 : now - (h * 60 + j + 1) * 60000
         statements.push(
           db
-            .prepare('INSERT INTO alerts VALUES(?,?,?,?,?,?,?,?,?,?)')
+            .prepare(
+              'INSERT INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,acknowledged_at,acknowledged_by) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            )
             .bind(
               `demo-${i}`,
               `sample-${index}`,

@@ -73,6 +73,17 @@ Polling and heartbeats run every 30 seconds. If the reported revision remains pe
 
 The dashboard refreshes every 15 seconds and lists the latest 100 alerts. The scheduled handler runs every minute; after two minutes without a heartbeat it adds a single offline alert. Pending tokens do not trigger outages. Alerts expire after 30 days. Monitor the dead-letter queue for undelivered events. External notification delivery from the dashboard and fine-grained admin roles are future work.
 
+### Advanced service settings
+
+**Add canary** and **Edit** start in **Simple** mode. Choose **Advanced** to set the shared decoy hostname and customize each enabled service. Switching modes preserves your changes. Review each enabled tab before saving. Removing a service and saving removes its configuration.
+
+- **Decoy hostname** sets the shared identity. A **Hostname override** takes precedence for that service. Try `files-01.example.test` and use `{hostname}` in web page text or a greeting. This controls responses only. Configure DNS separately if clients need to resolve the name.
+- **FTP and SMB**: choose Finance, IT operations or Supplier portal, or click **Add file**. Edit the relative path, modification date and text. A path such as `Reports/April.csv` creates the folder. Files are readable by anyone who can reach the service. Use fictional data. See [virtual files](standalone-configuration.md#virtual-files) for limits and client compatibility.
+- **Alerts**: directory listings and file reads include the configured virtual path when it still exists in the current revision. Search for a path or filename to find recent activity.
+- **HTTP and HTTPS**: customize the server header, page title, message and status. HTTPS can use a separate certificate hostname. SSH and FTP preview their greeting. MySQL and MS SQL advertise configurable versions; RDP can report a TLS or NLA requirement. These database and RDP exchanges have no hostname field.
+
+When upgrading, apply D1 migrations before deploying the Worker. Rebuild and distribute the new Linux binary and update existing agents before enabling advanced settings. Older agents reject unfamiliar fields and keep their last working configuration. Check that the reported revision syncs.
+
 ## LAN preview
 
 For a trusted lab, stop any running preview and run `npm run dev:lan -- <private-IPv4-address>` with a private IPv4 address assigned to the host. This starts the same sample workspace. Only the chosen interface and its subnet can reach the HTTPS listener on port 8787. Wrangler and its developer endpoints stay on loopback. Use the production Access setup for a shared deployment.

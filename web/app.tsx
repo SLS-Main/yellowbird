@@ -158,7 +158,9 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
     : data.alerts.filter((a) => {
         return (
           (filter === 'All alerts' || (filter === 'Open' ? !a.acknowledged_at : !!a.acknowledged_at)) &&
-          `${agent(data, a)?.name} ${a.source} ${title(a)}`.toLowerCase().includes(q.toLowerCase())
+          `${agent(data, a)?.name} ${a.source} ${title(a)} ${a.decoy_path ?? ''}`
+            .toLowerCase()
+            .includes(q.toLowerCase())
         )
       })
   return (
@@ -198,6 +200,12 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
             <strong>{title(a)}</strong>
             <span>
               {agent(data, a)?.name}
+              {a.decoy_path && (
+                <>
+                  {' '}
+                  <em>·</em> {a.decoy_path}
+                </>
+              )}
               {a.source && (
                 <>
                   {' '}
@@ -282,7 +290,7 @@ function Fleet({
   const list = data.canaries.filter(
     (c) =>
       (value === 'All' || status(c, data.now) === value) &&
-      `${c.name} ${c.location} ${c.bind_ip} ${c.services.map((s) => s.type).join(' ')}`
+      `${c.name} ${c.hostname ?? ''} ${c.location} ${c.bind_ip} ${c.services.map((s) => `${s.type} ${s.hostname ?? ''} ${s.share ?? ''}`).join(' ')}`
         .toLowerCase()
         .includes(q.toLowerCase()),
   )

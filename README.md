@@ -22,6 +22,8 @@ To share the preview on a trusted LAN, stop `npm run dev` and run `npm run dev:l
 
 For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Choose a pinned public GitHub release or host your own builds in R2. On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the Yellowbird agent is online **and** its configuration has synced.
 
+Choose [Advanced](docs/dashboard.md#advanced-service-settings) to set a decoy hostname, override it per service, customize web and protocol responses, or populate read-only FTP and SMB shares with fictional files. Returning to Simple mode keeps these settings.
+
 ## Current capabilities
 
 - HTTP and HTTPS decoys with bounded request capture

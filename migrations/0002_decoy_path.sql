@@ -1,0 +1,2 @@
+ALTER TABLE alerts ADD COLUMN decoy_path TEXT;
+ALTER TABLE canaries ADD COLUMN hostname TEXT NOT NULL DEFAULT '';

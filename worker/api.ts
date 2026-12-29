@@ -21,7 +21,7 @@ export interface Env {
   ACCESS_ISSUER: string
   ACCESS_AUD: string
 }
-const fields = `id,name,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services`
+const fields = `id,name,hostname,location,services,bind_ip,revision,created_at,enrolled_at,last_seen,version,architecture,applied_revision,running_services`
 type Row = Omit<Canary, 'services'> & { services: string }
 const unpack = (r: Row): Canary => ({ ...r, services: JSON.parse(r.services) })
 const json = Response.json.bind(Response)
@@ -99,7 +99,7 @@ export async function admin(req: Request, env: Env, email: string, local = false
   requireValue(create || edit || rotate, 'Unknown route', 404)
   let draft: Draft | undefined
   if (!rotate) {
-    const body = await read(req)
+    const body = await read(req, 128 * 1024)
     draft = validateDraft(body)
     const { name, location, services, bind_ip } = draft
     requireValue(
@@ -111,9 +111,9 @@ export async function admin(req: Request, env: Env, email: string, local = false
       requireValue(Number.isInteger(body.revision), 'Missing revision')
       const { meta } = await db
         .prepare(
-          `UPDATE canaries SET name=?,location=?,services=?,bind_ip=?,revision=revision+1 WHERE id=? AND revision=?`,
+          `UPDATE canaries SET name=?,location=?,services=?,bind_ip=?,hostname=?,revision=revision+1 WHERE id=? AND revision=?`,
         )
-        .bind(name, location, JSON.stringify(services), bind_ip, id, body.revision)
+        .bind(name, location, JSON.stringify(services), bind_ip, draft.hostname, id, body.revision)
         .run()
       requireValue(meta.changes, 'Configuration changed. Reopen this canary.', 409)
       return json({ ok: true })
@@ -128,9 +128,9 @@ export async function admin(req: Request, env: Env, email: string, local = false
     const { name, location, services, bind_ip } = draft
     await db
       .prepare(
-        `INSERT INTO canaries(id,name,location,services,bind_ip,created_at,enrollment_hash,expires_at) VALUES(?,?,?,?,?,?,?,?)`,
+        `INSERT INTO canaries(id,name,location,services,bind_ip,hostname,created_at,enrollment_hash,expires_at) VALUES(?,?,?,?,?,?,?,?,?)`,
       )
-      .bind(id, name, location, JSON.stringify(services), bind_ip, now, hash, expires)
+      .bind(id, name, location, JSON.stringify(services), bind_ip, draft.hostname, now, hash, expires)
       .run()
   } else {
     const { meta } = await db
@@ -224,24 +224,44 @@ export async function agents(req: Request, env: Env) {
   if (req.method === 'POST' && action === 'events') {
     const batch = await read(req, 8 * 1024 * 1024)
     requireValue(Array.isArray(batch) && batch.length > 0 && batch.length <= 100, 'Invalid batch')
+    const { services } = unpack(row)
     const items = batch.map((e) => {
       const at = Date.parse(e?.occurred_at)
+      const fileAction =
+        ['smb', 'ftp'].includes(e?.service) && ['file_read', 'directory_list'].includes(e?.action)
       requireValue(
         e?.agent_id === id &&
           typeof e.id === 'string' &&
           /^[\w-]{1,80}$/.test(e.id) &&
           typeof e.service === 'string' &&
           Object.hasOwn(protocols, e.service) &&
-          ['http_request', 'connection'].includes(e.action) &&
+          (['http_request', 'connection'].includes(e.action) || fileAction) &&
           Number.isFinite(at),
         'Invalid event',
       )
-      // Explicit projection: no raw payloads, paths or request headers in storage.
+      // Only retain names from the configured tree. Delayed events may refer
+      // to a retired revision; keep the alert but omit unmatched paths.
+      let decoy_path: string | null = null
+      if (fileAction) {
+        const path = e.metadata?.decoy_path
+        const files = services.find((s) => s.type === e.service)?.files
+        if (typeof path === 'string' && path.startsWith('/') && path.length <= 181) {
+          const key = path.toLowerCase()
+          const match = files?.find((f) => {
+            const configured = '/' + f.path.toLowerCase()
+            return e.action === 'file_read'
+              ? configured === key
+              : key === '/' || configured.startsWith(key + '/')
+          })
+          if (match) decoy_path = ('/' + match.path).slice(0, path.length)
+        }
+      }
       const body: Alert = {
         agent_id: id,
         id: e.id,
         protocol: e.service,
         action: e.action,
+        decoy_path,
         source: text(e.remote_addr, 128, 'source'),
         destination: text(e.local_addr, 128, 'destination'),
         occurred_at: at,
@@ -261,9 +281,19 @@ export async function consume(batch: MessageBatch<Alert>, env: Env) {
   await env.DB.batch(
     batch.messages.map(({ body: a }) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at)
-     SELECT id,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
-      ).bind(a.id, a.protocol, a.action, a.source, a.destination, a.occurred_at, a.received_at, a.agent_id),
+        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path)
+     SELECT id,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
+      ).bind(
+        a.id,
+        a.protocol,
+        a.action,
+        a.source,
+        a.destination,
+        a.occurred_at,
+        a.received_at,
+        a.decoy_path ?? null,
+        a.agent_id,
+      ),
     ),
   )
 }

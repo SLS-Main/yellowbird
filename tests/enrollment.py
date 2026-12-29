@@ -1,5 +1,7 @@
 """Run against the loopback-only HTTPS preview. No root or systemd changes."""
+import ftplib
 import hashlib
+import io
 import json
 import pathlib
 import platform
@@ -45,12 +47,17 @@ def eventually(check):
     raise AssertionError("Condition not met: " + check.__name__)
 
 
-with socket.socket() as sock:
+with socket.socket() as sock, socket.socket() as ftp_sock:
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
+    ftp_sock.bind(("127.0.0.1", 0))
+    ftp_port = ftp_sock.getsockname()[1]
 
 draft = {"name": "test-" + uuid.uuid4().hex, "location": "lab", "bind_ip": "127.0.0.1",
-         "services": [{"type": "http", "port": port, "banner": "before"}]}
+         "hostname": "storage.example.test",
+         "services": [{"type": "http", "port": port, "banner": "before"},
+                      {"type": "ftp", "port": ftp_port, "hostname": "archive.example.test",
+                       "files": [{"path": "Reports/April.csv", "content": "qty\n24\n"}]}]}
 created = call("/api/canaries", "POST", draft)
 key = created["id"]
 resource = "/api/canaries/" + key
@@ -59,7 +66,8 @@ resource = "/api/canaries/" + key
 def probe():
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1) as r:
-            return r.headers["Server"] == draft["services"][0]["banner"]
+            return (r.headers["Server"] == draft["services"][0]["banner"] and
+                    r.headers["X-Served-By"] == draft["hostname"])
     except OSError:
         return False
 
@@ -68,7 +76,10 @@ def delivered():
     snapshot = call("/api/dashboard")
     item = next(c for c in snapshot["canaries"] if c["id"] == key)
     if item["last_seen"] and item["applied_revision"] == "2":
-        return next((a for a in snapshot["alerts"] if a["agent_id"] == key), None)
+        alerts = [a for a in snapshot["alerts"] if a["agent_id"] == key]
+        if any(a["protocol"] == "http" for a in alerts) and any(
+                a["action"] == "directory_list" and a["decoy_path"] == "/Reports" for a in alerts):
+            return next((a for a in alerts if a["action"] == "file_read"), None)
 
 
 try:
@@ -99,10 +110,20 @@ try:
         try:
             eventually(probe)
             draft["services"][0]["banner"] = "after"
+            draft["hostname"] = "storage-2.example.test"
             call(resource, "PUT", dict(draft, revision=1))
             eventually(probe)
+            with ftplib.FTP(timeout=4) as ftp:
+                assert "archive.example.test" in ftp.connect("127.0.0.1", ftp_port)
+                ftp.login()
+                ftp.cwd("Reports")
+                assert ftp.nlst() == ["April.csv"]
+                target = io.BytesIO()
+                ftp.retrbinary("RETR April.csv", target.write)
+                assert target.getvalue() == b"qty\n24\n"
             alert = eventually(delivered)
-            assert alert["protocol"] == "http" and "payload" not in alert
+            assert alert["protocol"] == "ftp" and "payload" not in alert
+            assert alert["decoy_path"] == "/Reports/April.csv"
             call(f"/api/alerts/{key}/{alert['id']}", "POST")
             assert next(a for a in call("/api/dashboard")["alerts"] if a["id"] == alert["id"])["acknowledged_at"]
         finally:

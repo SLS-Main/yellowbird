@@ -21,6 +21,9 @@ export function ago(t: number | null, now: number) {
   return `${Math.floor(s / 86400)}d ago`
 }
 export function title(a: Alert) {
+  if (a.protocol !== 'health' && a.action === 'file_read') return `${protocols[a.protocol][0]} file read`
+  if (a.protocol !== 'health' && a.action === 'directory_list')
+    return `${protocols[a.protocol][0]} directory listing`
   return a.protocol === 'health'
     ? 'Canary offline'
     : `${protocols[a.protocol][0]} ${a.action === 'http_request' ? 'request' : 'connection'}`

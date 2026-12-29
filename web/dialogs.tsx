@@ -3,6 +3,8 @@ import { ArrowRight, Check, Copy, KeyRound, Pencil, Terminal, Trash2, X } from '
 import {
   protocols,
   status,
+  validateService,
+  validateHostname,
   type Canary,
   type Service,
   type Protocol,
@@ -11,6 +13,7 @@ import {
   type Installation,
 } from '../worker/model'
 import { agent, request, title } from './api'
+import { Advanced } from './advanced'
 
 export type Modal =
   | { kind: 'edit'; canary?: Canary }
@@ -35,6 +38,7 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
   const canary = data.canaries.find((c) => c.id === original?.id) ?? original
   const [name, setName] = useState(initial?.name ?? '')
   const [location, setLocation] = useState(initial?.location ?? '')
+  const [hostname, setHostname] = useState(initial?.hostname ?? '')
   const [address, setAddress] = useState(initial?.bind_ip ?? '0.0.0.0')
   const [services, setServices] = useState<Service[]>(
     initial?.services ?? [
@@ -42,9 +46,26 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
       { type: 'ssh', port: 2222 },
     ],
   )
+  const [advanced, setAdvanced] = useState(false)
+  const [selected, select] = useState<Protocol>()
+  const disabled = useRef(new Map<Protocol, Service>())
+  const active =
+    services.find((s) => s.type === selected) ?? services.find((s) => s.files?.length) ?? services[0]
+  function toggleService(type: Protocol, port: number, service?: Service) {
+    if (service) {
+      disabled.current.set(type, service)
+      setServices(services.filter((s) => s !== service))
+    } else {
+      setServices([...services, disabled.current.get(type) ?? { type, port }])
+      select(type)
+    }
+  }
   const [busy, setBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
+  useEffect(() => {
+    if (error) ref.current?.scrollTo(0, 0)
+  }, [error])
   useEffect(() => {
     const d = ref.current!
     d.showModal()
@@ -85,6 +106,7 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
   return (
     <dialog
       ref={ref}
+      className={advanced ? 'advanced-dialog' : ''}
       onCancel={(e) => {
         e.preventDefault()
         if (!busy) close()
@@ -93,6 +115,16 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
     >
       <div className="dialog-title">
         <h2 id="dialog-title">{heading[modal.kind]}</h2>
+        {modal.kind === 'edit' && (
+          <div className="mode-switch" role="group" aria-label="Configuration mode">
+            <button type="button" aria-pressed={!advanced} onClick={() => setAdvanced(false)}>
+              Simple
+            </button>
+            <button type="button" aria-pressed={advanced} onClick={() => setAdvanced(true)}>
+              Advanced
+            </button>
+          </div>
+        )}
         <button className="icon" aria-label="Close" disabled={busy} onClick={close}>
           <X />
         </button>
@@ -107,7 +139,23 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
           onSubmit={(e) => {
             e.preventDefault()
             run(async () => {
-              const body = { name, location, bind_ip: address, services, revision: initial?.revision }
+              const checked = services.map((s) => {
+                try {
+                  return validateService(s, validateHostname(hostname))
+                } catch (err) {
+                  setAdvanced(true)
+                  select(s.type)
+                  throw err
+                }
+              })
+              const body = {
+                name,
+                hostname,
+                location,
+                bind_ip: address,
+                services: checked,
+                revision: initial?.revision,
+              }
               if (initial) {
                 await request('canaries/' + initial.id, 'PUT', body)
                 close()
@@ -116,88 +164,145 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             })
           }}
         >
-          <div className="fields">
-            <label>
-              Canary name
-              <input
-                required
-                maxLength={64}
-                placeholder="e.g. office-nas"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-            <label>
-              Location
-              <input
-                placeholder="e.g. London HQ"
-                maxLength={80}
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-              />
-            </label>
-          </div>
-          <label>
-            Listen address
-            <input required value={address} onChange={(e) => setAddress(e.target.value)} />
-          </label>
-          <p>Use an IPv4 address on the host, or 0.0.0.0 for all interfaces.</p>
-          <div className="service-title">
-            <h3>Decoy services</h3>
-            <span>{services.length} selected</span>
-          </div>
-          <div className="service-grid">
-            {types.map((type) => {
-              const service = services.find((s) => s.type === type)
-              const [label, port] = protocols[type]
-              return (
-                <div key={type} className={service ? 'checked' : ''}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={!!service}
-                      onChange={() =>
-                        setServices(
-                          service ? services.filter((s) => s !== service) : [...services, { type, port }],
-                        )
-                      }
-                    />
-                    {label}
-                  </label>
+          <div className="config-layout">
+            <section>
+              <div className="fields">
+                <label>
+                  Canary name
                   <input
-                    aria-label={label + ' port'}
-                    type="number"
-                    min="1"
-                    max="65535"
                     required
-                    disabled={!service}
-                    value={service?.port || (!service ? port : '')}
-                    onChange={(e) => change(type, { port: Number(e.target.value) })}
+                    maxLength={64}
+                    placeholder="e.g. office-nas"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
                   />
-                </div>
-              )
-            })}
-          </div>
-          <p>Choose unused ports. Avoid the port used for your SSH session.</p>
-          {services.some((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type)) && (
-            <details>
-              <summary>Customize banners</summary>
-              {services
-                .filter((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type))
-                .map((s) => (
-                  <label key={s.type}>
-                    {protocols[s.type][0]}
+                </label>
+                <label>
+                  Location
+                  <input
+                    placeholder="e.g. London HQ"
+                    maxLength={80}
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label>
+                Listen address
+                <input required value={address} onChange={(e) => setAddress(e.target.value)} />
+              </label>
+              <p>Use an IPv4 address on the host, or 0.0.0.0 for all interfaces.</p>
+              {advanced && (
+                <>
+                  <label>
+                    Decoy hostname
                     <input
-                      placeholder="Default banner"
-                      maxLength={200}
-                      value={s.banner || ''}
-                      onChange={(e) => change(s.type, { banner: e.target.value })}
+                      value={hostname}
+                      maxLength={253}
+                      placeholder="files-01.example.test"
+                      onChange={(e) => setHostname(e.target.value)}
                     />
                   </label>
-                ))}
-            </details>
-          )}
-          {initial && !services.length && <p className="warning">Saving will disable every listener.</p>}
+                  <p>Shared by web, SSH, FTP and SMB file services. This leaves Linux and DNS unchanged.</p>
+                </>
+              )}
+              <div className="service-title">
+                <h3>Decoy services</h3>
+                <span>{services.length} selected</span>
+              </div>
+              <div className="service-grid">
+                {types.map((type) => {
+                  const service = services.find((s) => s.type === type)
+                  const [label, port] = protocols[type]
+                  return (
+                    <div key={type} className={service ? 'checked' : ''}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={!!service}
+                          onChange={() => toggleService(type, port, service)}
+                        />
+                        {label}
+                      </label>
+                      <input
+                        aria-label={label + ' port'}
+                        type="number"
+                        min="1"
+                        max="65535"
+                        required
+                        disabled={!service}
+                        value={service?.port || (!service ? port : '')}
+                        onChange={(e) => change(type, { port: Number(e.target.value) })}
+                      />
+                    </div>
+                  )
+                })}
+              </div>
+              <p>Choose unused ports. Avoid the port used for your SSH session.</p>
+              {!advanced && services.some((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type)) && (
+                <details>
+                  <summary>Customize banners</summary>
+                  {services
+                    .filter((s) => ['ftp', 'ssh', 'http', 'https'].includes(s.type))
+                    .map((s) => (
+                      <label key={s.type}>
+                        {protocols[s.type][0]}
+                        <input
+                          placeholder="Default banner"
+                          maxLength={200}
+                          value={s.banner || ''}
+                          onChange={(e) => change(s.type, { banner: e.target.value })}
+                        />
+                      </label>
+                    ))}
+                </details>
+              )}
+              {!advanced &&
+                (hostname ||
+                  services.some(
+                    (s) =>
+                      s.hostname ||
+                      s.files?.length ||
+                      s.page ||
+                      s.server_version ||
+                      s.rdp_security ||
+                      s.tls_name,
+                  )) && <p>Advanced settings are preserved. Select Advanced to review them.</p>}
+              {initial && !services.length && (
+                <p className="warning">Saving will disable every listener.</p>
+              )}
+            </section>
+            {advanced && (
+              <section className="custom-panel">
+                <h3>Service settings</h3>
+                {!active ? (
+                  <p>Select a service to customize its response.</p>
+                ) : (
+                  <>
+                    <div className="service-tabs" role="group" aria-label="Service settings">
+                      {services.map((s) => (
+                        <button
+                          type="button"
+                          key={s.type}
+                          aria-pressed={s.type === active.type}
+                          onClick={() => select(s.type)}
+                        >
+                          {protocols[s.type][0]}
+                          {s.files?.length ? <span>{s.files.length}</span> : null}
+                        </button>
+                      ))}
+                    </div>
+                    <Advanced
+                      key={active.type}
+                      inherited={hostname}
+                      service={active}
+                      update={(patch) => change(active.type, patch)}
+                    />
+                  </>
+                )}
+              </section>
+            )}
+          </div>
           <footer>
             <button type="button" disabled={busy} onClick={close}>
               Cancel
@@ -284,6 +389,12 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dd>{canary.location || '—'}</dd>
             <dt>Listen address</dt>
             <dd>{canary.bind_ip}</dd>
+            {canary.hostname && (
+              <>
+                <dt>Decoy hostname</dt>
+                <dd>{canary.hostname}</dd>
+              </>
+            )}
             <dt>Last heartbeat</dt>
             <dd>{date(canary.last_seen)}</dd>
             <dt>Agent</dt>
@@ -300,6 +411,8 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             {canary.services.map((s) => (
               <span key={s.type}>
                 {protocols[s.type][0]} :{s.port}
+                {!!s.files?.length &&
+                  ` · ${s.type === 'smb' ? (s.share || 'Public') + ' · ' : ''}${s.files.length} ${s.files.length === 1 ? 'file' : 'files'}`}
               </span>
             ))}
             {!canary.services.length && 'None'}
@@ -359,6 +472,12 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dd>{a.source || '—'}</dd>
             <dt>Destination</dt>
             <dd>{a.destination || '—'}</dd>
+            {a.decoy_path && (
+              <>
+                <dt>Virtual path</dt>
+                <dd>{a.decoy_path}</dd>
+              </>
+            )}
             <dt>Occurred</dt>
             <dd>{date(a.occurred_at)}</dd>
             <dt>Received</dt>
