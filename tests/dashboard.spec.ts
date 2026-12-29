@@ -31,6 +31,23 @@ test('configure, copy, edit and remove a canary', async ({ page, context }) => {
   await expect(row).toHaveCount(0)
 })
 
+test('enrolled canary provides a token-free SSH upgrade command', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto('/')
+  await page.getByRole('row').filter({ hasText: 'prod-web-01' }).first().click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Upgrade agent' }).click()
+  await expect(dialog).toContainText('Upgrade on Linux')
+  await expect(dialog).toContainText('prod-web-01')
+  await expect(dialog).toContainText('at boot')
+  await dialog.getByText('Copy command').click()
+  await expect(dialog).toContainText('Copied')
+  const cmd = await page.evaluate(() => navigator.clipboard.readText())
+  expect(cmd).toContain('/install.sh')
+  expect(cmd).toContain("'demo-0' </dev/null")
+  expect(cmd).not.toContain('yb_')
+})
+
 test('mobile filters, chart range and alert details', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')

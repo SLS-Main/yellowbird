@@ -101,7 +101,7 @@ export async function admin(req: Request, env: Env, email: string, local = false
       .run()
     return json({ ok: true })
   }
-  const path = pathname.match(/^\/api\/canaries(?:\/([\w-]+)(\/token)?)?$/)
+  const path = pathname.match(/^\/api\/canaries(?:\/([\w-]+)(\/token|\/upgrade)?)?$/)
   requireValue(path, 'Unknown route', 404)
   const id = path[1] || crypto.randomUUID()
   if (req.method === 'DELETE' && path[1] && !path[2]) {
@@ -110,7 +110,15 @@ export async function admin(req: Request, env: Env, email: string, local = false
   }
   const create = req.method === 'POST' && !path[1]
   const edit = req.method === 'PUT' && path[1] && !path[2]
-  const rotate = req.method === 'POST' && path[2]
+  if (req.method === 'POST' && path[2] === '/upgrade') {
+    const enrolled = await db
+      .prepare('SELECT id FROM canaries WHERE id=? AND enrolled_at IS NOT NULL')
+      .bind(id)
+      .first()
+    requireValue(enrolled, 'Select an enrolled canary to upgrade', 409)
+    return json({ id, expires: null, command: await command(`https://${env.AGENT_HOST}`, id) })
+  }
+  const rotate = req.method === 'POST' && path[2] === '/token'
   requireValue(create || edit || rotate, 'Unknown route', 404)
   let draft: Draft | undefined
   if (!rotate) {
@@ -147,7 +155,7 @@ export async function admin(req: Request, env: Env, email: string, local = false
   const token = secret('yb_'),
     hash = await digest(token),
     expires = now + 15 * 60000
-  const block = await command(`https://${env.AGENT_HOST}`, token)
+  const block = await command(`https://${env.AGENT_HOST}`, id, token)
   if (draft) {
     const { name, location, services, bind_ip } = draft
     await db

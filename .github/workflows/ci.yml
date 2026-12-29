@@ -19,6 +19,7 @@ jobs:
       - run: test -z "$(gofmt -l cmd internal)"
       - run: make check build
       - run: ./bin/canary -config configs/canary.example.json -validate
+      - run: python3 tests/upgrade.py
   dashboard:
     runs-on: ubuntu-latest
     steps:

@@ -12,7 +12,9 @@ StateDirectoryMode=0700
 WorkingDirectory=/var/lib/canary
 UMask=0077
 ExecStart=/usr/local/bin/canary -config /etc/canary/config.json
-Restart=on-failure
+# Also recover from an unexpected clean exit. An explicit systemctl stop
+# still leaves the agent stopped.
+Restart=always
 RestartSec=5s
 # NET_RAW permits passive SYN and ICMP monitoring. Remove it from both lines
 # for accepted-connection correlation only.

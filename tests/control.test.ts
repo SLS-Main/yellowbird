@@ -362,10 +362,17 @@ test('offline transitions emit exactly one alert per outage', () => {
 test('command pins the installer and passes token outside argv', async () => {
   const origin = 'https://agents.example.org'
   const script = installScript(origin)
-  const cmd = await command(origin, 'yb_test')
+  const token = 'yb_' + 'a'.repeat(64)
+  const cmd = await command(origin, 'demo-1', token)
   assert.ok(cmd.includes(await digest(script)))
-  assert.ok(cmd.includes(`<<<'yb_test'`))
-  assert.ok(!script.includes('yb_test'))
+  assert.ok(cmd.includes(`<<<'${token}'`))
+  assert.ok(!script.includes(token))
+  const upgrade = await command(origin, 'demo-1')
+  assert.ok(upgrade.includes(await digest(script)))
+  assert.ok(upgrade.includes(`bash "$file" 'demo-1' </dev/null`))
+  assert.ok(!upgrade.includes('yb_'))
+  await assert.rejects(command(origin, "host'; echo oops"))
+  for (const input of [cmd, upgrade, script]) execFileSync('bash', ['-n'], { input })
   assert.ok(script.includes('User=canary') && !/@[A-Z0-9]+@/.test(script))
 })
 

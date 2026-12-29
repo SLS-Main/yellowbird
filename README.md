@@ -24,6 +24,8 @@ For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Cho
 
 Choose [Advanced](docs/dashboard.md#advanced-service-settings) to set a decoy hostname, override it per service, customize web and protocol responses, or populate read-only FTP and SMB shares with fictional files. Returning to Simple mode keeps these settings.
 
+For an existing agent, choose **Canaries → select the canary → Upgrade agent**. Paste the command into Bash on that server over SSH. The [in-place upgrade](docs/dashboard.md#upgrade-an-enrolled-canary) keeps the current identity, configuration and queued events. Installation and upgrades start `canary.service` and enable it at boot.
+
 ## Current capabilities
 
 - HTTP and HTTPS decoys with bounded request capture

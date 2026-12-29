@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Copy, KeyRound, Pencil, Terminal, Trash2, X } from 'lucide-react'
+import { ArrowRight, Check, Copy, KeyRound, Pencil, Terminal, Trash2, X, Download } from 'lucide-react'
 import {
   protocols,
   status,
@@ -102,12 +102,14 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
         modal.alert)
       : null
   const install = modal.kind === 'install' ? modal.install : null
-  const registered = install && data.canaries.find((c) => c.id === install.id)?.enrolled_at
+  const upgrade = install?.expires === null
+  const target = install && data.canaries.find((c) => c.id === install.id)
+  const registered = !upgrade && target?.enrolled_at
   const heading = {
     edit: initial ? 'Edit canary' : 'Add canary',
     canary: canary?.name,
     delete: 'Delete canary?',
-    install: 'Install on Linux',
+    install: upgrade ? 'Upgrade on Linux' : 'Install on Linux',
     guide: 'Deployment guide',
     alert: a && title(a),
   }
@@ -399,13 +401,23 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             </p>
           ) : (
             <>
-              <p>
-                Paste this block into a Bash terminal on a new Linux host with sudo, systemd and curl.
-                Supports x86_64 and ARM64.
-              </p>
+              {upgrade ? (
+                <p>
+                  Connect to <b>{target?.name}</b> over SSH and paste this block into Bash. It verifies the
+                  existing agent, updates the binary and systemd unit, and enables the service at boot. A
+                  restart briefly interrupts decoy services.
+                </p>
+              ) : (
+                <p>
+                  Paste this block into Bash on the Linux host with sudo, systemd and curl. It installs and
+                  enables the service at boot, or upgrades this same canary in place. Supports x86_64 and
+                  ARM64.
+                </p>
+              )}
               {data.local && (
                 <p className="warning">
-                  Local preview. Use a deployed HTTPS endpoint for installation on a separate machine.
+                  Local preview. The server must be able to reach this HTTPS address and trust its
+                  certificate.
                 </p>
               )}
               <div className="code">
@@ -415,16 +427,23 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
                 </strong>
                 <pre>{install.command}</pre>
               </div>
-              <p>
-                <KeyRound /> One-time token · expires {date(install.expires)}. Keep this command private. It
-                cannot be retrieved after closing.
-              </p>
+              {upgrade ? (
+                <p>
+                  Your enrollment, configuration and event queue stay in place. Check the agent version
+                  after the next heartbeat.
+                </p>
+              ) : (
+                <p>
+                  <KeyRound /> One-time token · expires {date(install.expires)}. Keep this command private.
+                  It cannot be retrieved after closing.
+                </p>
+              )}
             </>
           )}
           <footer>
             <button onClick={close}>Done</button>
             {!registered &&
-              (data.now >= install.expires ? (
+              (install.expires !== null && data.now >= install.expires ? (
                 <button className="primary" onClick={() => regenerate(install.id)}>
                   New token
                 </button>
@@ -528,7 +547,20 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
               <Trash2 />
               Delete
             </button>
-            {!canary.enrolled_at && (
+            {canary.enrolled_at ? (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const install = await request<Installation>(`canaries/${canary.id}/upgrade`, 'POST')
+                    setCopied(false)
+                    open({ kind: 'install', install })
+                  })
+                }
+              >
+                <Download /> Upgrade agent
+              </button>
+            ) : (
               <button disabled={busy} onClick={() => regenerate(canary.id)}>
                 <KeyRound />
                 New token
@@ -721,6 +753,11 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             Look for an online status and a synced configuration within a minute. Check{' '}
             <code>journalctl -u canary</code> on the host if a listener does not start. An agent missing for
             over two minutes triggers an offline alert.
+          </p>
+          <h3>4. Upgrade an existing agent</h3>
+          <p>
+            Open the enrolled canary and select Upgrade agent. Run the command on its Linux server over SSH.
+            It keeps the same canary identity and enables automatic startup after reboot.
           </p>
           <footer>
             <button className="primary" onClick={() => open({ kind: 'edit' })}>

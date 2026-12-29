@@ -65,11 +65,23 @@ Confirm the console requires login, the agent hostname denies `/api/dashboard`, 
 
 ## Operator workflow
 
-Use a dedicated, fresh Linux x86_64 or ARM64 host running systemd. Install Bash, sudo, curl, CA certificates, coreutils, getent and useradd. The generated command refuses to overwrite existing Canary files or users. It creates a dedicated service account, writes a root-owned configuration accessible to the service group, installs the unit, and enables it at boot. The unit grants `CAP_NET_BIND_SERVICE` and `CAP_NET_RAW` for low ports, SYN and ICMP monitoring. The token can remain in shell history or clipboard history; use a private terminal and clear it after enrollment.
+Use a dedicated Linux x86_64 or ARM64 host running systemd. Install Bash, sudo, curl, CA certificates, GNU coreutils, flock (util-linux), getent and useradd. A fresh install creates a dedicated service account, writes a root-owned configuration accessible to the service group, installs `canary.service`, starts it and enables it at boot. The unit grants `CAP_NET_BIND_SERVICE` and `CAP_NET_RAW` for low ports, SYN and ICMP monitoring. The token can remain in shell history or clipboard history; use a private terminal and clear it after enrollment.
 
 In **Canaries**, choose a row to inspect status, issue a new token for a pending installation, edit service bindings or remove the canary. Pending tokens expire after 15 minutes. Tokens and agent credentials are stored as hashes. An interrupted installation after exchange needs a new canary registration; inspect any partially installed files before retrying.
 
 Polling and heartbeats run every 30 seconds. If the reported revision remains pending, check `journalctl -u canary` for port conflicts or an invalid local address. Removing a canary deletes its alert history and revokes the credential; also run `sudo systemctl disable --now canary` on that host. The agent continues working offline with its last known configuration.
+
+### Upgrade an enrolled canary
+
+1. In **Canaries**, select the existing canary and click **Upgrade agent → Copy command**. This uses the same installer as initial enrollment. The upgrade block contains the canary ID and a pinned installer digest. It needs no enrollment token. Generate a new block whenever the dashboard release changes.
+2. Connect to the matching Linux server over SSH and paste the block into Bash. The dashboard does not initiate SSH connections or require SSH credentials. Plan for a brief interruption when the service restarts.
+3. Verify `systemctl is-enabled canary.service` reports `enabled` and `systemctl is-active canary.service` reports `active`. After the next heartbeat, check the agent version and configuration in the dashboard. For startup errors, run `sudo journalctl -u canary.service -n 50`.
+
+The installer verifies the binary digest, validates `/etc/canary/config.json` with the replacement binary, and checks the agent ID and dashboard address. It keeps the existing credentials, `/var/lib/canary` state and queued events. Re-running the current install command on that same installation also bypasses enrollment. A token-free upgrade command cannot create a new canary.
+
+The upgrade replaces the binary and stock unit, reloads systemd and starts and enables the service, including previously stopped or disabled installations. An already current, enabled and running installation needs no restart. If activation fails, the installer attempts to restore the old files and service state. Systemd restarts the agent five seconds after an unexpected exit. An explicit `systemctl stop canary` still stops it; `sudo systemctl disable --now canary` also disables startup at boot.
+
+Upgrades require a complete dashboard installation with the original service account and a recognized base unit. Keep local systemd changes in drop-ins (`sudo systemctl edit canary`). Review custom units, symlinks and partial installations manually. The replacement release must support `-expect-agent` and `-expect-origin`. Older agents can be upgraded directly to a release with those checks.
 
 ### Reviewing alerts
 

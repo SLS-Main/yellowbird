@@ -134,7 +134,7 @@ export type Snapshot = {
   open: number
   activity: { hour: number; count: number }[]
 }
-export type Installation = { id: string; expires: number; command: string }
+export type Installation = { id: string; expires: number | null; command: string }
 export const offlineAfter = 120_000
 export function status(c: Canary, now: number) {
   if (!c.enrolled_at) return 'Pending'

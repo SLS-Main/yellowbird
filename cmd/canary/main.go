@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/open-canary-platform/canary/internal/agent"
@@ -20,6 +21,8 @@ var version = "dev"
 func main() {
 	configPath := flag.String("config", "/etc/canary/config.json", "path to agent configuration")
 	validate := flag.Bool("validate", false, "validate configuration and exit")
+	expectedID := flag.String("expect-agent", "", "require this managed agent ID during upgrade validation")
+	expectedOrigin := flag.String("expect-origin", "", "require this orchestrator URL during upgrade validation")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -30,6 +33,12 @@ func main() {
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fatal("configuration error", err)
+	}
+	if *expectedID != "" || *expectedOrigin != "" {
+		if !*validate || *expectedID == "" || *expectedOrigin == "" || cfg.Agent.ID != *expectedID ||
+			strings.TrimRight(cfg.Orchestrator.URL, "/") != *expectedOrigin || cfg.Orchestrator.Token == "" {
+			fatal("upgrade refused", fmt.Errorf("configuration does not match this managed canary and dashboard"))
+		}
 	}
 	if *validate {
 		if err := validateTLS(cfg); err != nil {

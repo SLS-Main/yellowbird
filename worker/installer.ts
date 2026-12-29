@@ -24,7 +24,9 @@ export function installScript(origin: string, tag = installer.tag) {
     .replace('@AMD64@', release.amd64)
     .replace('@ARM64@', release.arm64)
 }
-export async function command(origin: string, token: string) {
+export async function command(origin: string, id: string, token?: string) {
+  requireValue(/^[\w-]+$/.test(id), 'Invalid canary ID')
+  requireValue(token === undefined || /^yb_[a-f0-9]{64}$/.test(token), 'Invalid enrollment token')
   const sum = await digest(installScript(origin))
   return `sudo bash <<'YELLOWBIRD'
 set -eu
@@ -32,6 +34,6 @@ file=$(mktemp)
 trap 'rm -f "$file"' EXIT
 curl --disable --proto '=https' -fsS --max-time 30 ${origin}/install.sh -o "$file"
 echo "${sum}  $file" | sha256sum -c -
-bash "$file" <<<'${token}'
+bash "$file" '${id}' ${token ? `<<<'${token}'` : '</dev/null'}
 YELLOWBIRD`
 }

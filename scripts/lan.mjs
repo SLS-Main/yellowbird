@@ -75,7 +75,7 @@ const server = createServer({ cert, key: readFileSync(keyFile), minVersion: 'TLS
       path,
     )
   const dashboard =
-    /^\/(yellowbird\.svg|assets\/[\w.-]+|api\/(dashboard|canaries(\/[\w-]+(\/token)?)?|alerts\/[\w-]+\/[\w-]+))?$/.test(
+    /^\/(yellowbird\.svg|assets\/[\w.-]+|api\/(dashboard|canaries(\/[\w-]+(\/(token|upgrade))?)?|alerts\/[\w-]+\/[\w-]+))?$/.test(
       path,
     )
   if (!dashboard && !machine) return reject(404)

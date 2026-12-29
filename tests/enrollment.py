@@ -106,6 +106,8 @@ def delivered():
 try:
     script = call("/install.sh")
     assert b"CAP_NET_RAW" in script
+    assert b"Restart=always" in script and b"WantedBy=multi-user.target" in script
+    call(resource + "/upgrade", "POST", expected=409)
     subprocess.run(["bash", "-n"], input=script, check=True)
     assert hashlib.sha256(script).hexdigest() in created["command"]
     arch = "ARM64" if platform.machine() == "aarch64" else "AMD64"
@@ -118,6 +120,10 @@ try:
     call("/v1/enroll", "POST", token=token, expected=401)
     token = re.search(r"yb_[a-f0-9]{64}", replacement["command"])[0]
     config = call("/v1/enroll", "POST", token=token)
+    upgrade = call(resource + "/upgrade", "POST")
+    assert upgrade["id"] == key and upgrade["expires"] is None
+    assert "yb_" not in upgrade["command"] and key in upgrade["command"]
+    assert hashlib.sha256(script).hexdigest() in upgrade["command"]
     assert call(f"/v1/agents/{key}/configuration", token=config["orchestrator"]["token"])["icmp"] == draft["icmp"]
     call("/v1/enroll", "POST", token=token, expected=401)
     call("/v1/agents/another/configuration", token=config["orchestrator"]["token"], expected=401)
@@ -129,6 +135,9 @@ try:
         config["orchestrator"].update(ca_file=str(ca), heartbeat_interval="1s", config_poll_interval="1s")
         cfg = pathlib.Path(d) / "config.json"
         cfg.write_text(json.dumps(config))
+        validate = [agent, "-config", cfg, "-validate", "-expect-origin", origin, "-expect-agent"]
+        subprocess.run(validate + [key], check=True)
+        assert subprocess.run(validate + ["another"], capture_output=True).returncode != 0
         proc = subprocess.Popen([agent, "-config", cfg])
         try:
             eventually(probe)
