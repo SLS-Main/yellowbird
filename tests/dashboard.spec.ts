@@ -43,6 +43,55 @@ test('mobile filters, chart range and alert details', async ({ page }) => {
   expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(390)
 })
 
+test('new file actions notify once, filter independently and show context on mobile', async ({ page }) => {
+  let incoming = false
+  await page.route('**/api/dashboard', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    if (incoming) {
+      const alerts = ['file_download', 'file_read', 'file_open', 'delete_denied'].map((action) => ({
+        ...data.alerts[0],
+        agent_id: data.canaries[0].id,
+        id: `test-${action}`,
+        protocol: 'smb',
+        action,
+        decoy_hostname: 'files-03.example.test',
+        share_name: 'Receipts',
+        decoy_path: '/Reports/April.csv',
+        file_size: 42,
+        received_at: data.now,
+        acknowledged_at: null,
+      }))
+      data.alerts = [...alerts, ...data.alerts].slice(0, 100)
+    }
+    await route.fulfill({ response, json: data })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await expect(page.locator('.alert-row').first()).toBeVisible()
+  const notice = page.locator('.alert-notice')
+  await expect(notice).toHaveCount(0)
+  incoming = true
+  await page.getByLabel('Refresh').click()
+  await expect(notice).toContainText('4 new alerts')
+  await expect(notice).toContainText('SMB file downloaded')
+  await expect(notice).toContainText('SMB delete blocked')
+  await notice.getByText('4 new alerts').click()
+  await page.getByLabel('Filter action').selectOption({ label: 'File downloaded' })
+  await page.getByLabel('Search alerts...').fill('files-03')
+  await expect(page.locator('.alert-row')).toHaveCount(1)
+  await page.locator('.alert-row').click()
+  const dialog = page.getByRole('dialog')
+  for (const label of ['Receipts', '42 bytes', '/Reports/April.csv', 'sent the entire file'])
+    await expect(dialog).toContainText(label)
+  await page.keyboard.press('Escape')
+  const refreshed = page.waitForResponse('**/api/dashboard')
+  await page.getByLabel('Refresh').click()
+  await refreshed
+  await expect(notice).toHaveCount(0)
+  expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
 test('advanced files and hostnames survive mode changes, editing and mobile layout', async ({ page }) => {
   await page.goto('/')
   const name = `reports-${Date.now()}`

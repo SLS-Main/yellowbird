@@ -25,7 +25,7 @@
     "console": {
       "enabled": true,
       "filter": {},
-      "template": "{{ index .Variables \"organization\" }} canary: {{ upper .Protocol }} interaction from {{ .RemoteIP }} on {{ .ServiceID }}"
+      "template": "{{ index .Variables \"organization\" }}: {{ upper .Protocol }} {{ .ActionLabel }}{{ with .DecoyPath }} {{ . }}{{ end }} from {{ .RemoteIP }} on {{ .ServiceID }}"
     },
     "file": {
       "enabled": true,
@@ -38,9 +38,9 @@
         "enabled": false,
         "url": "",
         "headers": {"X-Canary-Agent": "{{ .AgentID }}"},
-        "filter": {"protocols": ["ssh", "smb", "rdp"]},
+        "filter": {},
         "content_type": "application/json",
-        "body_template": "{\"summary\":{{ quote (printf \"Canary %s activity from %s\" .Protocol .RemoteIP) }},\"event_id\":{{ quote .ID }},\"service\":{{ quote .ServiceID }}}"
+        "body_template": "{\"summary\":{{ quote (printf \"%s %s from %s\" .Protocol .ActionLabel .RemoteIP) }},\"event_id\":{{ quote .ID }},\"service\":{{ quote .ServiceID }},\"action\":{{ quote .Action }},\"path\":{{ quote .DecoyPath }},\"hostname\":{{ quote .Hostname }}}"
       }
     ]
   },

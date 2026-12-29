@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,9 +75,14 @@ func (t *tcpListener) handle(conn net.Conn) {
 	if t.root != nil {
 		// Never retain session traffic, including FTP commands or SMB setup blobs.
 		notify := func(action string, file *entry) {
-			metadata := cloneMap(t.config.Metadata)
+			metadata := t.eventMetadata()
+			delete(metadata, "decoy_path")
+			delete(metadata, "file_size")
 			if file != nil {
 				metadata["decoy_path"] = file.path
+				if !file.dir() {
+					metadata["file_size"] = strconv.Itoa(len(file.content))
+				}
 			}
 			t.sink(events.Event{AgentID: t.agentID, ServiceID: t.config.ID, Service: t.config.Type,
 				OccurredAt: time.Now().UTC(), RemoteAddr: conn.RemoteAddr().String(), LocalAddr: conn.LocalAddr().String(),
@@ -114,7 +120,7 @@ func (t *tcpListener) handle(conn net.Conn) {
 		AgentID: t.agentID, ServiceID: t.config.ID, Service: t.config.Type,
 		OccurredAt: at, RemoteAddr: conn.RemoteAddr().String(), LocalAddr: conn.LocalAddr().String(),
 		Action: "connection", Payload: base64.StdEncoding.EncodeToString(buf[:min(n, t.captureBytes)]),
-		Metadata: cloneMap(t.config.Metadata),
+		Metadata: t.eventMetadata(),
 	})
 }
 

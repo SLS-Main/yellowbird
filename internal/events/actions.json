@@ -1,0 +1,23 @@
+{
+  "connection": {"label":"connection","protocols":["http","https","ssh","ftp","smb","mysql","mssql","rdp"]},
+  "http_request": {"label":"request","protocols":["http","https"]},
+  "guest_login": {"label":"guest login","protocols":["ftp","smb"]},
+  "login_denied": {"label":"login denied","protocols":["ftp"]},
+  "share_connect": {"label":"share accessed","protocols":["smb"]},
+  "share_denied": {"label":"share access denied","protocols":["smb"]},
+  "server_info": {"label":"server information requested","protocols":["ftp","smb"]},
+  "directory_open": {"label":"directory opened","protocols":["ftp","smb"]},
+  "directory_list": {"label":"directory listing","protocols":["ftp","smb"]},
+  "metadata_query": {"label":"metadata accessed","protocols":["ftp","smb"]},
+  "file_open": {"label":"file opened","protocols":["ftp","smb"]},
+  "file_read": {"label":"file read","protocols":["ftp","smb"]},
+  "file_download": {"label":"file downloaded","protocols":["ftp","smb"]},
+  "transfer_failed": {"label":"transfer failed","protocols":["ftp","smb"]},
+  "path_missing": {"label":"unknown path requested","protocols":["ftp","smb"]},
+  "access_denied": {"label":"access denied","protocols":["ftp","smb"]},
+  "write_denied": {"label":"write blocked","protocols":["ftp","smb"]},
+  "delete_denied": {"label":"delete blocked","protocols":["ftp","smb"]},
+  "rename_denied": {"label":"rename blocked","protocols":["ftp","smb"]},
+  "mkdir_denied": {"label":"folder creation blocked","protocols":["ftp","smb"]},
+  "attributes_denied": {"label":"attribute change blocked","protocols":["ftp","smb"]}
+}

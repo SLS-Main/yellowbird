@@ -21,8 +21,15 @@ const (
 )
 
 type smbHandle struct {
-	file         *entry
-	listed, read bool
+	file    *entry
+	listed  bool
+	sent    []bool // bounded by the 4096-byte virtual file limit
+	covered int
+}
+
+type smbRead struct {
+	handle     *smbHandle
+	start, end int
 }
 
 type smbSession struct {
@@ -33,6 +40,7 @@ type smbSession struct {
 	negotiated, guest, connected bool
 	handles                      map[uint64]*smbHandle
 	next                         uint64
+	pending                      []smbRead
 }
 
 func (t *tcpListener) serveSMB(conn net.Conn, notify fileEvent) {
@@ -59,13 +67,46 @@ func (t *tcpListener) serveSMB(conn net.Conn, notify fileEvent) {
 		}
 		out := s.respond(packet)
 		if len(out) == 0 {
+			s.finishReads(false)
 			return
 		}
 		binary.BigEndian.PutUint32(prefix[:], uint32(len(out)))
-		if _, err := conn.Write(append(prefix[:], out...)); err != nil {
+		n, err := conn.Write(append(prefix[:], out...))
+		ok := err == nil && n == 4+len(out)
+		s.finishReads(ok)
+		if !ok {
 			return
 		}
 	}
+}
+
+// Count only successful response writes. Overlapping, repeated or out-of-order
+// reads must cover every byte on the same handle to establish a download.
+func (s *smbSession) finishReads(ok bool) {
+	for _, r := range s.pending {
+		h := r.handle
+		if !ok {
+			s.notify("transfer_failed", h.file)
+			continue
+		}
+		if h.covered == len(h.file.content) {
+			continue
+		}
+		if h.sent == nil {
+			h.sent = make([]bool, len(h.file.content))
+			s.notify("file_read", h.file)
+		}
+		for i := r.start; i < r.end; i++ {
+			if !h.sent[i] {
+				h.sent[i] = true
+				h.covered++
+			}
+		}
+		if h.covered == len(h.sent) {
+			s.notify("file_download", h.file)
+		}
+	}
+	s.pending = nil
 }
 
 func (s *smbSession) respond(packet []byte) []byte {
@@ -168,6 +209,7 @@ func smbName(p []byte, field int) (string, bool) {
 func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 	cmd, b := le.Uint16(p[12:]), p[64:]
 	if (cmd > 0 && !s.negotiated) || (cmd > 1 && !s.guest) || (cmd > 3 && !s.connected && cmd != 13) {
+		s.notify("access_denied", nil)
 		return nil, smbDenied
 	}
 	ok := []byte{4, 0, 0, 0}
@@ -180,6 +222,7 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		if len(b) < 36+count*2 {
 			return nil, smbInvalid
 		}
+		s.notify("server_info", nil)
 		var dialect uint16
 		for i := 0; i < count; i++ {
 			d := le.Uint16(b[36+i*2:])
@@ -197,6 +240,7 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 			return nil, smbInvalid
 		}
 		s.guest = true
+		s.notify("guest_login", nil)
 		return []byte{9, 0, 1, 0, 72, 0, 0, 0}, 0
 	case 2, 4: // LOGOFF, TREE_DISCONNECT
 		clear(s.handles)
@@ -211,9 +255,11 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		}
 		name, valid := smbName(p, 68)
 		if !valid || !strings.HasSuffix(strings.ToLower(name), "/"+strings.ToLower(s.share)) {
+			s.notify("share_denied", nil)
 			return nil, 0xc00000cc
 		}
 		s.connected = true
+		s.notify("share_connect", s.root)
 		resp := make([]byte, 16)
 		resp[0], resp[2] = 16, 1
 		le.PutUint32(resp[12:], 0x1200a9)
@@ -222,13 +268,35 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		if len(b) < 56 {
 			return nil, smbInvalid
 		}
-		if le.Uint32(b[36:]) != 1 || le.Uint32(b[24:])&0x500d0116 != 0 || le.Uint32(b[40:])&0x1000 != 0 || len(s.handles) >= 64 {
+		name, valid := smbName(p, 108)
+		var f *entry
+		if valid {
+			f = s.root.lookup(name)
+		}
+		access, disposition, options := le.Uint32(b[24:]), le.Uint32(b[36:]), le.Uint32(b[40:])
+		if disposition != 1 || access&0x500d0116 != 0 || options&0x1000 != 0 || len(s.handles) >= 64 {
+			switch {
+			case options&0x1000 != 0 || access&0x10000 != 0:
+				s.notify("delete_denied", f)
+			case disposition != 1 && options&1 != 0:
+				s.notify("mkdir_denied", f)
+			case disposition != 1 || access&0x50000006 != 0:
+				s.notify("write_denied", f)
+			case access&0xc0110 != 0:
+				s.notify("attributes_denied", f)
+			default:
+				s.notify("access_denied", f)
+			}
 			return nil, smbDenied
 		}
-		name, valid := smbName(p, 108)
-		f := s.root.lookup(name)
-		if !valid || f == nil {
+		if f == nil {
+			s.notify("path_missing", nil)
 			return nil, 0xc0000034
+		}
+		if f.dir() {
+			s.notify("directory_open", f)
+		} else {
+			s.notify("file_open", f)
 		}
 		s.next++
 		*previous = s.next
@@ -252,9 +320,35 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		offset = 8
 	case 16:
 		offset = 24
-	case 9, 17:
-		return nil, smbDenied // WRITE, SET_INFO
+	case 9, 17: // WRITE, SET_INFO
+		var target *entry
+		if len(b) >= 32 {
+			id := le.Uint64(b[16:])
+			if id == ^uint64(0) {
+				id = *previous
+			}
+			if h := s.handles[id]; h != nil {
+				target = h.file
+			}
+		}
+		action := "write_denied"
+		if cmd == 17 {
+			action = "attributes_denied"
+			if len(b) >= 4 && b[2] == 1 {
+				switch b[3] {
+				case 10, 65:
+					action = "rename_denied"
+				case 13, 64:
+					action = "delete_denied"
+				case 19, 20:
+					action = "write_denied"
+				}
+			}
+		}
+		s.notify(action, target)
+		return nil, smbDenied
 	default:
+		s.notify("access_denied", nil)
 		return nil, smbUnsupported
 	}
 	if len(b) < offset+16 {
@@ -266,6 +360,7 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 	}
 	handle := s.handles[id]
 	if handle == nil {
+		s.notify("access_denied", nil)
 		return nil, smbClosed
 	}
 	f := handle.file
@@ -278,6 +373,7 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		return resp, 0
 	case 8: // READ
 		if f.dir() {
+			s.notify("access_denied", f)
 			return nil, smbDenied
 		}
 		start := le.Uint64(b[8:])
@@ -288,13 +384,13 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		resp := make([]byte, 16)
 		resp[0], resp[2] = 17, 80
 		le.PutUint32(resp[4:], uint32(end-start))
-		if !handle.read && end > start {
-			handle.read = true
-			s.notify("file_read", f)
+		if end > start {
+			s.pending = append(s.pending, smbRead{handle, int(start), int(end)})
 		}
 		return append(resp, f.content[start:end]...), 0
 	case 14: // QUERY_DIRECTORY
 		if len(b) < 32 || !f.dir() {
+			s.notify("access_denied", f)
 			return nil, smbInvalid
 		}
 		if handle.listed && b[3]&0x11 == 0 {
@@ -306,16 +402,26 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		}
 		list := smbListing(f, b[2], pattern)
 		if len(list) == 0 {
+			s.notify("directory_list", f)
 			return nil, 0x80000006
 		}
 		if uint32(len(list)) > le.Uint32(b[28:]) {
+			s.notify("transfer_failed", f)
 			return nil, 0xc0000023
 		}
 		handle.listed = true
 		s.notify("directory_list", f)
 		return smbBuffer(list), 0
 	case 16: // QUERY_INFO
-		return s.info(f, b[2], b[3])
+		info, status := s.info(f, b[2], b[3])
+		if status != 0 {
+			s.notify("access_denied", f)
+		} else if b[2] == 2 {
+			s.notify("server_info", nil)
+		} else {
+			s.notify("metadata_query", f)
+		}
+		return info, status
 	}
 	return nil, smbUnsupported
 }

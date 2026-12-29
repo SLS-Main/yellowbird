@@ -472,10 +472,34 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dd>{a.source || '—'}</dd>
             <dt>Destination</dt>
             <dd>{a.destination || '—'}</dd>
+            {a.decoy_hostname && (
+              <>
+                <dt>Decoy hostname</dt>
+                <dd>{a.decoy_hostname}</dd>
+              </>
+            )}
+            {a.share_name && (
+              <>
+                <dt>Configured share</dt>
+                <dd>{a.share_name}</dd>
+              </>
+            )}
+            {a.http_status && (
+              <>
+                <dt>HTTP response</dt>
+                <dd>{a.http_status}</dd>
+              </>
+            )}
             {a.decoy_path && (
               <>
                 <dt>Virtual path</dt>
                 <dd>{a.decoy_path}</dd>
+              </>
+            )}
+            {a.file_size != null && (
+              <>
+                <dt>File size</dt>
+                <dd>{a.file_size.toLocaleString()} bytes</dd>
               </>
             )}
             <dt>Occurred</dt>
@@ -485,6 +509,12 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
             <dt>Status</dt>
             <dd>{a.acknowledged_at ? `Acknowledged by ${a.acknowledged_by || 'admin'}` : 'Open'}</dd>
           </dl>
+          {a.action === 'file_download' && (
+            <p>The agent sent the entire file. The client may have previewed or saved it.</p>
+          )}
+          {a.action === 'file_read' && (
+            <p>The client read file content. A separate download alert records a complete transfer.</p>
+          )}
           <footer>
             <button onClick={close}>Close</button>
             {!a.acknowledged_at && (

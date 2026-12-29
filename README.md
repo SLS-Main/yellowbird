@@ -94,7 +94,7 @@ Set `enabled` to `false` to prevent the listener from opening. All services supp
 
 ### Alert customization
 
-Standalone alerts can be sent simultaneously to structured console logs, an append-only file, and multiple durable HTTPS webhooks. Each destination can be enabled independently and filtered by service ID or protocol.
+Alerts distinguish file opens, reads, completed downloads, metadata checks and blocked changes. See [alert actions](docs/standalone-configuration.md#alert-actions) for transfer semantics and the full list. Console logs, append-only files and durable HTTPS webhooks can each filter by service ID, protocol and action. An empty filter delivers every action.
 
 Templates control the exact wording and content for each destination, including webhook headers and bodies:
 
@@ -107,12 +107,12 @@ Templates control the exact wording and content for each destination, including 
     },
     "console": {
       "enabled": true,
-      "template": "{{ index .Variables \"organization\" }} ALERT: {{ upper .Protocol }} access from {{ .RemoteIP }}"
+      "template": "{{ index .Variables \"organization\" }}: {{ upper .Protocol }} {{ .ActionLabel }}{{ with .DecoyPath }} {{ . }}{{ end }} from {{ .RemoteIP }}"
     },
     "file": {
       "enabled": true,
       "path": "/var/lib/canary/alerts.jsonl",
-      "template": "{\"time\":{{ json .OccurredAt }},\"source\":{{ quote .RemoteIP }},\"service\":{{ quote .ServiceID }}}"
+      "template": "{{ json . }}"
     },
     "webhooks": [{
       "id": "soc",
@@ -120,7 +120,7 @@ Templates control the exact wording and content for each destination, including 
       "url": "https://soc.example.net/hooks/yellowbird",
       "headers": {"X-Yellowbird-Agent": "{{ .AgentID }}"},
       "content_type": "application/json",
-      "body_template": "{\"title\":{{ quote (printf \"Yellowbird alert on %s\" .ServiceID) }},\"source_ip\":{{ quote .RemoteIP }}}"
+      "body_template": "{\"title\":{{ quote (printf \"%s on %s\" .ActionLabel .ServiceID) }},\"event_id\":{{ quote .ID }},\"source_ip\":{{ quote .RemoteIP }},\"path\":{{ quote .DecoyPath }}}"
     }]
   }
 }

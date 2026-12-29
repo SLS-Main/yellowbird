@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +48,7 @@ func (h *httpListener) connectionState(conn net.Conn, state http.ConnState) {
 				AgentID: h.agentID, ServiceID: h.config.ID, Service: h.config.Type,
 				OccurredAt: at.(time.Time), RemoteAddr: conn.RemoteAddr().String(),
 				LocalAddr: conn.LocalAddr().String(), Action: "connection",
-				Metadata: cloneMap(h.config.Metadata),
+				Metadata: h.eventMetadata(),
 			})
 		}
 	}
@@ -79,7 +80,12 @@ func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.pending.Delete(r.Context().Value(connKey{}))
 	at := time.Now().UTC()
 	body, _ := io.ReadAll(io.LimitReader(r.Body, int64(h.captureBytes)))
-	metadata := cloneMap(h.config.Metadata)
+	metadata := h.eventMetadata()
+	status := http.StatusOK
+	if page := h.config.Page; page != nil && page.Status != 0 {
+		status = page.Status
+	}
+	metadata["status"] = strconv.Itoa(status)
 	metadata["method"] = r.Method
 	metadata["host"] = r.Host
 	// Query parameters frequently contain credentials and tokens.
@@ -110,10 +116,6 @@ func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Server", expand(banner))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if page := h.config.Page; page != nil {
-		status := page.Status
-		if status == 0 {
-			status = http.StatusOK
-		}
 		title := page.Title
 		if title == "" {
 			title = http.StatusText(status)

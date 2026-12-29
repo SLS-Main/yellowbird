@@ -1,6 +1,8 @@
 import { command, digest, installScript, release, secret } from './installer.ts'
 import {
   configuration,
+  actionDefinition,
+  supportsHostname,
   protocols,
   requireValue,
   text,
@@ -53,7 +55,7 @@ export async function admin(req: Request, env: Env, email: string, local = false
   if (req.method === 'GET' && pathname === '/api/dashboard') {
     const [fleet, alerts, open, activity] = await db.batch([
       db.prepare(`SELECT ${fields} FROM canaries ORDER BY created_at DESC`),
-      db.prepare('SELECT * FROM alerts ORDER BY received_at DESC LIMIT 100'),
+      db.prepare('SELECT * FROM alerts ORDER BY received_at DESC, occurred_at DESC, rowid DESC LIMIT 100'),
       db.prepare('SELECT count(*) n FROM alerts WHERE acknowledged_at IS NULL'),
       db
         .prepare(
@@ -224,44 +226,25 @@ export async function agents(req: Request, env: Env) {
   if (req.method === 'POST' && action === 'events') {
     const batch = await read(req, 8 * 1024 * 1024)
     requireValue(Array.isArray(batch) && batch.length > 0 && batch.length <= 100, 'Invalid batch')
-    const { services } = unpack(row)
+    const canary = unpack(row)
     const items = batch.map((e) => {
       const at = Date.parse(e?.occurred_at)
-      const fileAction =
-        ['smb', 'ftp'].includes(e?.service) && ['file_read', 'directory_list'].includes(e?.action)
       requireValue(
         e?.agent_id === id &&
           typeof e.id === 'string' &&
           /^[\w-]{1,80}$/.test(e.id) &&
           typeof e.service === 'string' &&
           Object.hasOwn(protocols, e.service) &&
-          (['http_request', 'connection'].includes(e.action) || fileAction) &&
+          actionDefinition(e.action)?.protocols.includes(e.service) &&
           Number.isFinite(at),
         'Invalid event',
       )
-      // Only retain names from the configured tree. Delayed events may refer
-      // to a retired revision; keep the alert but omit unmatched paths.
-      let decoy_path: string | null = null
-      if (fileAction) {
-        const path = e.metadata?.decoy_path
-        const files = services.find((s) => s.type === e.service)?.files
-        if (typeof path === 'string' && path.startsWith('/') && path.length <= 181) {
-          const key = path.toLowerCase()
-          const match = files?.find((f) => {
-            const configured = '/' + f.path.toLowerCase()
-            return e.action === 'file_read'
-              ? configured === key
-              : key === '/' || configured.startsWith(key + '/')
-          })
-          if (match) decoy_path = ('/' + match.path).slice(0, path.length)
-        }
-      }
       const body: Alert = {
         agent_id: id,
         id: e.id,
         protocol: e.service,
         action: e.action,
-        decoy_path,
+        ...alertContext(canary, e.service, e.action, e.metadata),
         source: text(e.remote_addr, 128, 'source'),
         destination: text(e.local_addr, 128, 'destination'),
         occurred_at: at,
@@ -277,12 +260,62 @@ export async function agents(req: Request, env: Env) {
   return new Response(null, { status: 405 })
 }
 
+// Match the agent's labels against configuration. A previous revision may
+// have disappeared while a batch was queued; still deliver the action.
+export function alertContext(c: Canary, protocol: string, action: string, meta?: Record<string, unknown>) {
+  const service = c.services.find((s) => s.type === protocol)
+  const hostname = service && supportsHostname(service.type) ? service.hostname || c.hostname : undefined
+  const share = service?.type === 'smb' && service.files?.length ? service.share || 'Public' : undefined
+  let decoy_path: string | null = null
+  let file_size: number | null = null
+  const path = meta?.decoy_path
+  if (service?.files && typeof path === 'string' && path.startsWith('/') && path.length <= 181) {
+    const key = path.toLowerCase()
+    const fileOnly = ['file_open', 'file_read', 'file_download'].includes(action)
+    const dirOnly = ['share_connect', 'directory_open', 'directory_list'].includes(action)
+    for (const f of service.files) {
+      const configured = '/' + f.path.toLowerCase()
+      if (!dirOnly && configured === key) {
+        decoy_path = '/' + f.path
+        const size = meta?.file_size
+        if (typeof size === 'string' && /^\d{1,4}$/.test(size) && Number(size) <= 4096)
+          file_size = Number(size)
+        break
+      }
+      if (!fileOnly && (key === '/' || configured.startsWith(key + '/'))) {
+        decoy_path = ('/' + f.path).slice(0, path.length)
+        break
+      }
+    }
+  }
+  const method = meta?.method,
+    status = meta?.status
+  return {
+    decoy_path,
+    file_size,
+    decoy_hostname: hostname && hostname === meta?.decoy_hostname ? hostname : null,
+    share_name: share && share === meta?.decoy_share ? share : null,
+    http_method:
+      action === 'http_request' &&
+      typeof method === 'string' &&
+      ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE'].includes(method)
+        ? method
+        : null,
+    http_status:
+      action === 'http_request' &&
+      typeof status === 'string' &&
+      ['200', '403', '404', '503'].includes(status)
+        ? Number(status)
+        : null,
+  }
+}
+
 export async function consume(batch: MessageBatch<Alert>, env: Env) {
   await env.DB.batch(
     batch.messages.map(({ body: a }) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path)
-     SELECT id,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
+        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status)
+     SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
       ).bind(
         a.id,
         a.protocol,
@@ -292,6 +325,11 @@ export async function consume(batch: MessageBatch<Alert>, env: Env) {
         a.occurred_at,
         a.received_at,
         a.decoy_path ?? null,
+        a.decoy_hostname ?? null,
+        a.share_name ?? null,
+        a.file_size ?? null,
+        a.http_method ?? null,
+        a.http_status ?? null,
         a.agent_id,
       ),
     ),

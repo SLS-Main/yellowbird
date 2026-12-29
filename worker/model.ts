@@ -1,3 +1,15 @@
+import actions from '../internal/events/actions.json' with { type: 'json' }
+
+export const actionLabels = Object.values(actions)
+  .map(({ label }) => label)
+  .sort()
+
+export function actionDefinition(action: unknown) {
+  return typeof action === 'string' && Object.hasOwn(actions, action)
+    ? actions[action as keyof typeof actions]
+    : undefined
+}
+
 export const protocols = {
   http: ['HTTP', 8080],
   https: ['HTTPS', 8443],
@@ -46,6 +58,11 @@ export type Alert = {
   protocol: Protocol | 'health'
   action: string
   decoy_path?: string | null
+  decoy_hostname?: string | null
+  share_name?: string | null
+  file_size?: number | null
+  http_method?: string | null
+  http_status?: number | null
   source: string
   destination: string
   occurred_at: number

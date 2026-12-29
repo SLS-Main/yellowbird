@@ -71,7 +71,13 @@ In **Canaries**, choose a row to inspect status, issue a new token for a pending
 
 Polling and heartbeats run every 30 seconds. If the reported revision remains pending, check `journalctl -u canary` for port conflicts or an invalid local address. Removing a canary deletes its alert history and revokes the credential; also run `sudo systemctl disable --now canary` on that host. The agent continues working offline with its last known configuration.
 
-The dashboard refreshes every 15 seconds and lists the latest 100 alerts. The scheduled handler runs every minute; after two minutes without a heartbeat it adds a single offline alert. Pending tokens do not trigger outages. Alerts expire after 30 days. Monitor the dead-letter queue for undelivered events. External notification delivery from the dashboard and fine-grained admin roles are future work.
+### Reviewing alerts
+
+The dashboard refreshes every 15 seconds while visible and when you return to the tab. New open alerts in the latest 100 appear in a notification grouped by protocol and action. Select it to review individual alerts. Dismissing the notification leaves alerts open. For delivery while the dashboard is closed or during bursts exceeding that window, configure [agent webhooks](standalone-configuration.md#alerts).
+
+In **Alerts**, filter by action and acknowledgment status, or search by filename, hostname, share, endpoint or HTTP status. A file open records access, a read indicates content was sent, and a download means the agent sent the whole file. Previewing a document can also trigger a download. Blocked changes, transfer failures and requests for unknown paths each have separate alerts. See [alert actions](standalone-configuration.md#alert-actions).
+
+The scheduled handler runs every minute; after two minutes without a heartbeat it adds a single offline alert. Pending tokens do not trigger outages. Alerts expire after 30 days. Monitor the dead-letter queue for undelivered events.
 
 ### Advanced service settings
 
@@ -79,10 +85,10 @@ The dashboard refreshes every 15 seconds and lists the latest 100 alerts. The sc
 
 - **Decoy hostname** sets the shared identity. A **Hostname override** takes precedence for that service. Try `files-01.example.test` and use `{hostname}` in web page text or a greeting. This controls responses only. Configure DNS separately if clients need to resolve the name.
 - **FTP and SMB**: choose Finance, IT operations or Supplier portal, or click **Add file**. Edit the relative path, modification date and text. A path such as `Reports/April.csv` creates the folder. Files are readable by anyone who can reach the service. Use fictional data. See [virtual files](standalone-configuration.md#virtual-files) for limits and client compatibility.
-- **Alerts**: directory listings and file reads include the configured virtual path when it still exists in the current revision. Search for a path or filename to find recent activity.
+- **Alerts**: file and directory events include the configured virtual path when it still exists in the current revision. The dashboard omits unknown names and file contents from alerts.
 - **HTTP and HTTPS**: customize the server header, page title, message and status. HTTPS can use a separate certificate hostname. SSH and FTP preview their greeting. MySQL and MS SQL advertise configurable versions; RDP can report a TLS or NLA requirement. These database and RDP exchanges have no hostname field.
 
-When upgrading, apply D1 migrations before deploying the Worker. Rebuild and distribute the new Linux binary and update existing agents before enabling advanced settings. Older agents reject unfamiliar fields and keep their last working configuration. Check that the reported revision syncs.
+When upgrading, apply D1 migrations through `0003_alert_context.sql`, deploy the Worker, then upgrade the Linux agents. An older Worker rejects batches containing unfamiliar actions. Older agents reject unfamiliar configuration fields and keep their last working configuration. Check that the reported revision syncs.
 
 ## LAN preview
 

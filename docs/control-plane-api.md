@@ -12,7 +12,15 @@ All endpoints require TLS. Agents authenticate with `Authorization: Bearer <toke
 
 The request is a JSON array of up to 100 events. A `2xx` response acknowledges the entire batch. Servers must deduplicate on the globally unique event `id`; agents retry unacknowledged batches.
 
-The Worker accepts a maximum of 8 MiB and responds `202` after enqueueing. It retains the event ID, agent ID, protocol, action, endpoints and timestamps. For FTP and SMB `directory_list` and `file_read` events, the Worker matches `metadata.decoy_path` against configured virtual files. It stores only the matching virtual path and omits paths from retired configurations. The queue consumer deduplicates by agent and event ID. The dashboard's bootstrap disables payload capture.
+The Worker accepts a maximum of 8 MiB and responds `202` after enqueueing. It checks every [action and protocol pair](../internal/events/actions.json) before enqueueing the batch. Deploy the Worker and its database migrations before upgrading agents. The queue consumer deduplicates by agent and event ID. Opening, reading and downloading one file are distinct events with separate IDs.
+
+Alongside the event ID, agent ID, protocol, action, endpoints and timestamps, the Worker projects these optional fields from `metadata`:
+
+- `decoy_hostname`, `decoy_share` (stored as `share_name`) and `decoy_path` must match the current service configuration. A delayed event with an obsolete name still creates an alert without that name.
+- `file_size` is the size in bytes of a recognized virtual file. See [transfer semantics](standalone-configuration.md#alert-actions).
+- For `http_request`, `method` and `status` become `http_method` and `http_status` for standard HTTP methods and supported page status codes.
+
+The Worker discards other metadata and payloads before enqueueing. The dashboard's bootstrap disables payload capture.
 
 ## Heartbeat
 

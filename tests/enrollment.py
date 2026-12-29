@@ -77,9 +77,19 @@ def delivered():
     item = next(c for c in snapshot["canaries"] if c["id"] == key)
     if item["last_seen"] and item["applied_revision"] == "2":
         alerts = [a for a in snapshot["alerts"] if a["agent_id"] == key]
-        if any(a["protocol"] == "http" for a in alerts) and any(
-                a["action"] == "directory_list" and a["decoy_path"] == "/Reports" for a in alerts):
-            return next((a for a in alerts if a["action"] == "file_read"), None)
+        if not any(a["http_method"] == "GET" and a["http_status"] == 200 and
+                   a["decoy_hostname"] == draft["hostname"] for a in alerts):
+            return
+        actions = {a["action"]: a for a in alerts if a["protocol"] == "ftp"}
+        file_actions = {"metadata_query", "file_open", "file_read", "file_download", "delete_denied"}
+        if (file_actions | {"directory_list", "guest_login", "directory_open", "path_missing"}) <= actions.keys():
+            assert actions["directory_list"]["decoy_path"] == "/Reports"
+            assert actions["path_missing"]["decoy_path"] is None
+            for action in file_actions:
+                assert actions[action]["decoy_path"] == "/Reports/April.csv"
+                assert actions[action]["decoy_hostname"] == "archive.example.test"
+                assert actions[action]["file_size"] == 7
+            return actions["file_download"]
 
 
 try:
@@ -118,6 +128,14 @@ try:
                 ftp.login()
                 ftp.cwd("Reports")
                 assert ftp.nlst() == ["April.csv"]
+                assert ftp.size("April.csv") == 7
+                for cmd in ("SIZE unknown.txt", "DELE April.csv"):
+                    try:
+                        ftp.sendcmd(cmd)
+                    except ftplib.error_perm as error:
+                        assert str(error).startswith("550")
+                    else:
+                        raise AssertionError("Unexpected success: " + cmd)
                 target = io.BytesIO()
                 ftp.retrbinary("RETR April.csv", target.write)
                 assert target.getvalue() == b"qty\n24\n"

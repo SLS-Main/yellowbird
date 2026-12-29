@@ -14,26 +14,31 @@ import (
 )
 
 const (
-	DefaultConsole = `Canary {{ .Protocol }} interaction from {{ .RemoteAddr }} on {{ .ServiceID }}`
+	DefaultConsole = `{{ upper .Protocol }} {{ .ActionLabel }}{{ if eq .Action "http_request" }} {{ index .Metadata "method" }} {{ index .Metadata "status" }}{{ end }}{{ with .DecoyPath }} {{ . }}{{ end }}{{ with .FileSize }} ({{ . }} bytes){{ end }} from {{ .RemoteAddr }} on {{ .ServiceID }}{{ with .Hostname }} ({{ . }}){{ end }}{{ with .Share }} share={{ . }}{{ end }}`
 	DefaultJSON    = `{{ json . }}`
 	maxTemplate    = 64 << 10
 	maxRendered    = 1 << 20
 )
 
 type Event struct {
-	ID         string            `json:"id"`
-	AgentID    string            `json:"agent_id"`
-	ServiceID  string            `json:"service_id"`
-	Protocol   string            `json:"service"`
-	OccurredAt time.Time         `json:"occurred_at"`
-	RemoteAddr string            `json:"remote_addr"`
-	RemoteIP   string            `json:"-"`
-	RemotePort string            `json:"-"`
-	LocalAddr  string            `json:"local_addr"`
-	Action     string            `json:"action"`
-	Payload    string            `json:"payload,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-	Variables  map[string]string `json:"-"`
+	ID          string            `json:"id"`
+	AgentID     string            `json:"agent_id"`
+	ServiceID   string            `json:"service_id"`
+	Protocol    string            `json:"service"`
+	OccurredAt  time.Time         `json:"occurred_at"`
+	RemoteAddr  string            `json:"remote_addr"`
+	RemoteIP    string            `json:"-"`
+	RemotePort  string            `json:"-"`
+	LocalAddr   string            `json:"local_addr"`
+	Action      string            `json:"action"`
+	ActionLabel string            `json:"-"`
+	DecoyPath   string            `json:"-"`
+	FileSize    string            `json:"-"`
+	Hostname    string            `json:"-"`
+	Share       string            `json:"-"`
+	Payload     string            `json:"payload,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+	Variables   map[string]string `json:"-"`
 }
 
 type Renderer struct{ template *template.Template }
@@ -79,7 +84,15 @@ func FromEvent(event events.Event, variables map[string]string) Event {
 		host = event.RemoteAddr
 		port = ""
 	}
-	return Event{ID: event.ID, AgentID: event.AgentID, ServiceID: event.ServiceID, Protocol: event.Service, OccurredAt: event.OccurredAt, RemoteAddr: event.RemoteAddr, RemoteIP: host, RemotePort: port, LocalAddr: event.LocalAddr, Action: event.Action, Payload: event.Payload, Metadata: event.Metadata, Variables: variables}
+	label := events.ActionLabel(event.Action)
+	if label == "" {
+		label = event.Action
+	}
+	return Event{ID: event.ID, AgentID: event.AgentID, ServiceID: event.ServiceID, Protocol: event.Service,
+		OccurredAt: event.OccurredAt, RemoteAddr: event.RemoteAddr, RemoteIP: host, RemotePort: port,
+		LocalAddr: event.LocalAddr, Action: event.Action, ActionLabel: label, DecoyPath: event.Metadata["decoy_path"],
+		FileSize: event.Metadata["file_size"], Hostname: event.Metadata["decoy_hostname"], Share: event.Metadata["decoy_share"],
+		Payload: event.Payload, Metadata: event.Metadata, Variables: variables}
 }
 
 func functions() template.FuncMap {

@@ -50,7 +50,23 @@ Use `type: "ftp"` with a separate port and omit `share` for anonymous FTP. An em
 
 Each service supports 16 files of up to 4096 UTF-8 bytes each and 16 KiB total. Use relative paths up to 180 characters with up to three folders. Each name starts with an ASCII letter, digit or underscore, and allows spaces, dots, parentheses and hyphens internally (64 characters maximum). Names are case-insensitive. `modified` is an optional date from 1980 onward; the default is seven days before the listener starts.
 
-Use fictional content only: anyone reaching the service can read it. Files come from the configuration and are served from memory. The decoys never resolve paths on the host, write uploads or use real accounts. In file mode, `connection`, `directory_list` and `file_read` events omit session payloads regardless of capture settings. The latter two include the configured path in `metadata.decoy_path`.
+Use fictional content only: anyone reaching the service can read it. Files come from the configuration and are served from memory. The decoys never resolve paths on the host, write uploads or use real accounts. In file mode, all events omit session payloads regardless of capture settings. Paths come from configured entries only. Unknown names, FTP commands and SMB session data are discarded.
+
+### Alert actions
+
+| Activity | Action keys |
+| --- | --- |
+| Connection or web request | `connection`, `http_request` |
+| Guest session, FTP login refusal, server information | `guest_login`, `login_denied`, `server_info` |
+| SMB share access | `share_connect`, `share_denied` |
+| Browsing and file details | `directory_open`, `directory_list`, `metadata_query` |
+| File transfer | `file_open`, `file_read`, `file_download`, `transfer_failed` |
+| Unknown path or denied access | `path_missing`, `access_denied` |
+| Blocked modifications | `write_denied`, `delete_denied`, `rename_denied`, `mkdir_denied`, `attributes_denied` |
+
+FTP and SMB with virtual files can generate several alerts for one interaction. `file_open` means the client opened an SMB file or requested a valid FTP file, even if the data connection subsequently fails. `file_read` records the first content bytes sent. `file_download` records a complete transfer. For SMB this requires every byte on one open handle, in any order; repeated reads of the same range count once. A preview can fetch the entire file. The agent cannot determine whether the client saved it. `file_size` is the configured byte length, including on partial reads.
+
+HTTP(S) requests include `method` and `status` in metadata. Handshake-only listeners report connections. See the [action definitions](../internal/events/actions.json) for each protocol.
 
 ## Alerts
 
@@ -66,13 +82,13 @@ Three standalone destinations are available and can be used together:
     "console": {
       "enabled": true,
       "filter": {},
-      "template": "{{ index .Variables \"organization\" }} ALERT: {{ upper .Protocol }} access from {{ .RemoteIP }} to {{ .ServiceID }}"
+      "template": "{{ index .Variables \"organization\" }}: {{ upper .Protocol }} {{ .ActionLabel }}{{ with .DecoyPath }} {{ . }}{{ end }} from {{ .RemoteIP }} to {{ .ServiceID }}"
     },
     "file": {
       "enabled": true,
       "path": "/var/lib/canary/alerts.jsonl",
       "filter": {"protocols": ["ssh", "smb", "rdp"]},
-      "template": "{\"timestamp\":{{ json .OccurredAt }},\"source\":{{ quote .RemoteIP }},\"sensor\":{{ quote .AgentID }}}"
+      "template": "{{ json . }}"
     },
     "webhooks": [
       {
@@ -83,9 +99,9 @@ Three standalone destinations are available and can be used together:
           "Authorization": "Bearer replace-with-a-secret",
           "X-Canary-Sensor": "{{ .AgentID }}"
         },
-        "filter": {"services": ["shell", "files"]},
+        "filter": {"protocols": ["ftp", "smb"], "actions": ["file_download", "write_denied", "delete_denied"]},
         "content_type": "application/json",
-        "body_template": "{\"title\":{{ quote (printf \"Canary alert on %s\" .ServiceID) }},\"source_ip\":{{ quote .RemoteIP }},\"labels\":{{ json .Metadata }}}"
+        "body_template": "{\"title\":{{ quote (printf \"%s on %s\" .ActionLabel .ServiceID) }},\"event_id\":{{ quote .ID }},\"source_ip\":{{ quote .RemoteIP }},\"labels\":{{ json .Metadata }}}"
       }
     ]
   }
@@ -96,7 +112,7 @@ Three standalone destinations are available and can be used together:
 - File alerts are disabled by default. When enabled without a path, they use `<data_dir>/alerts.jsonl`. The default template writes one JSON event per line. Custom output is appended with a newline and synced. Plan log rotation and restart to reopen a renamed file.
 - Webhooks send one event per HTTPS POST with optional custom headers. The default content type is JSON. The agent refuses redirects.
 - Each webhook has a separate queue under `<data_dir>/webhooks/` keyed by ID and URL. The queue stores the complete event, including any enabled payload sample. Templates are applied at delivery time. Failed requests retry every five seconds until a direct `2xx` response. Receivers should deduplicate by event ID.
-- An empty filter matches every event. `services` matches service IDs and `protocols` matches service types. Values within a list are OR conditions; service and protocol filters are combined with AND.
+- An empty filter matches every event. `services` matches service IDs, `protocols` matches service types and `actions` matches action keys. Values within a list are OR conditions; lists are combined with AND. These filters affect only their local destination. Managed delivery still receives all actions.
 - `max_spool_events` limits pending events per queue. New arrivals to a full queue are dropped and logged. Invalid stored JSON is moved aside as `.corrupt`; locally unrenderable webhook events are retained as `.rejected`. Inspect and remove these files according to retention policy. They are outside the pending-event limit.
 
 ## Alert templates
@@ -117,6 +133,9 @@ Available variables:
 | `.RemotePort` | Source port only |
 | `.LocalAddr` | Local listener address |
 | `.Action` | Interaction type |
+| `.ActionLabel` | Readable description, e.g. `file downloaded` |
+| `.DecoyPath`, `.FileSize` | Configured virtual path and file size in bytes (strings, empty when unavailable) |
+| `.Hostname`, `.Share` | Decoy hostname and configured SMB share, when available |
 | `.Payload` | Base64-encoded bounded payload sample |
 | `.Metadata` | Service and protocol metadata map |
 | `.Variables` | User-defined values from `alerts.variables` |

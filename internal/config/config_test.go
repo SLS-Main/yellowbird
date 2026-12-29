@@ -90,6 +90,12 @@ func TestDisabledServiceIsNotActive(t *testing.T) {
 }
 
 func TestAlertFilterValidation(t *testing.T) {
+	if err := validateFilter("test", AlertFilter{Actions: []string{"file_open", "file_download"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateFilter("test", AlertFilter{Actions: []string{"file_dowload"}}, nil); err == nil {
+		t.Fatal("accepted misspelled alert action")
+	}
 	_, err := Parse([]byte(`{"version":1,"agent":{"id":"node-1"},"orchestrator":{},"alerts":{"file":{"enabled":true,"filter":{"protocols":["smtp"]}}},"services":[]}`))
 	if err == nil {
 		t.Fatal("expected invalid alert protocol error")

@@ -17,6 +17,9 @@ import {
   Database,
   Globe,
   FolderClosed,
+  FileDown,
+  FileText,
+  ShieldX,
   Monitor,
   Server,
   BookOpen,
@@ -28,7 +31,15 @@ import {
   type LucideIcon,
   TriangleAlert,
 } from 'lucide-react'
-import { protocols, status, type Alert, type Canary, type Snapshot } from '../worker/model'
+import {
+  actionDefinition,
+  actionLabels,
+  protocols,
+  status,
+  type Alert,
+  type Canary,
+  type Snapshot,
+} from '../worker/model'
 import { agent, ago, request, title } from './api'
 import { Chart } from './chart'
 import { Dialogs, type Modal } from './dialogs'
@@ -132,17 +143,24 @@ function Summary({
   )
 }
 export function AlertIcon({ a }: { a: Alert }) {
-  const Icon = {
-    http: Globe,
-    https: Globe,
-    ftp: FolderClosed,
-    smb: FolderClosed,
-    ssh: Terminal,
-    mysql: Database,
-    mssql: Database,
-    rdp: Monitor,
-    health: TriangleAlert,
-  }[a.protocol]
+  const Icon =
+    a.action === 'file_download'
+      ? FileDown
+      : a.action.endsWith('_denied')
+        ? ShieldX
+        : a.action.startsWith('file_')
+          ? FileText
+          : {
+              http: Globe,
+              https: Globe,
+              ftp: FolderClosed,
+              smb: FolderClosed,
+              ssh: Terminal,
+              mysql: Database,
+              mssql: Database,
+              rdp: Monitor,
+              health: TriangleAlert,
+            }[a.protocol]
   return (
     <i className={'tile ' + a.protocol}>
       <Icon />
@@ -152,13 +170,27 @@ export function AlertIcon({ a }: { a: Alert }) {
 
 function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: () => void }) {
   const [filter, setFilter] = useState('All alerts')
+  const [action, setAction] = useState('All actions')
   const [q, setQ] = useState('')
   const alerts = more
     ? data.alerts.slice(0, 4)
     : data.alerts.filter((a) => {
         return (
           (filter === 'All alerts' || (filter === 'Open' ? !a.acknowledged_at : !!a.acknowledged_at)) &&
-          `${agent(data, a)?.name} ${a.source} ${title(a)} ${a.decoy_path ?? ''}`
+          (action === 'All actions' ||
+            action === (a.protocol === 'health' ? 'Canary offline' : actionDefinition(a.action)?.label)) &&
+          [
+            agent(data, a)?.name,
+            a.source,
+            a.destination,
+            title(a),
+            a.action,
+            a.decoy_path,
+            a.decoy_hostname,
+            a.share_name,
+            a.http_status,
+          ]
+            .join(' ')
             .toLowerCase()
             .includes(q.toLowerCase())
         )
@@ -178,6 +210,12 @@ function AlertList({ data, open, more }: { data: Snapshot; open: Open; more?: ()
             <h2>Latest 100 alerts</h2>
             <div className="tools">
               <SearchBox value={q} set={setQ} placeholder="Search alerts..." />
+              <Filter
+                label="Filter action"
+                values={['All actions', ...actionLabels, 'Canary offline']}
+                value={action}
+                set={setAction}
+              />
               <Filter values={['All alerts', 'Open', 'Acknowledged']} value={filter} set={setFilter} />
             </div>
           </>
@@ -248,14 +286,24 @@ function SearchBox({
     </label>
   )
 }
-function Filter({ values, value, set }: { values: string[]; value: string; set: (s: string) => void }) {
+function Filter({
+  values,
+  value,
+  set,
+  label = 'Filter status',
+}: {
+  values: string[]
+  value: string
+  set: (s: string) => void
+  label?: string
+}) {
   return (
     <label className="select filter">
       <ListFilter />
-      <select aria-label="Filter status" value={value} onChange={(e) => set(e.target.value)}>
+      <select aria-label={label} value={value} onChange={(e) => set(e.target.value)}>
         {values.map((v) => (
           <option key={v} value={v}>
-            {v === 'All' ? 'All statuses' : v}
+            {v === 'All' ? 'All statuses' : v[0].toUpperCase() + v.slice(1)}
           </option>
         ))}
       </select>
@@ -402,6 +450,38 @@ function Fleet({
   )
 }
 
+const alertKey = (a: Alert) => `${a.agent_id}:${a.id}`
+
+function AlertNotice({
+  alerts,
+  review,
+  dismiss,
+}: {
+  alerts: Alert[]
+  review: () => void
+  dismiss: () => void
+}) {
+  const counts = new Map<string, number>()
+  for (const a of alerts) {
+    const label = title(a)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return (
+    <div className="alert-notice" role="status">
+      <Bell />
+      <button onClick={review}>
+        <strong>
+          {alerts.length} new {alerts.length === 1 ? 'alert' : 'alerts'} <ArrowRight />
+        </strong>
+        <span>{Array.from(counts, ([label, n]) => (n > 1 ? `${label} × ${n}` : label)).join(' · ')}</span>
+      </button>
+      <button className="icon" aria-label="Dismiss notification" onClick={dismiss}>
+        <X />
+      </button>
+    </div>
+  )
+}
+
 function App() {
   const [page, setPage] = useState<Page>(pageFromHash)
   const [data, setData] = useState<Snapshot>()
@@ -411,12 +491,30 @@ function App() {
   const [loading, spin] = useState(false)
   const [filter, setFilter] = useState('All')
   const serial = useRef(0)
+  const previous = useRef<Snapshot | undefined>(undefined)
+  const [notice, setNotice] = useState<Alert[]>([])
+  const [reviewKey, resetFilters] = useState(0)
   const refresh = useCallback(async () => {
     const id = ++serial.current
     spin(true)
     try {
       const snapshot = await request<Snapshot>('dashboard')
       if (id === serial.current) {
+        const last = previous.current
+        if (last) {
+          // Older entries can reappear in the latest 100 after a canary is deleted.
+          const known = new Set(last.alerts.map(alertKey))
+          const oldest = last.alerts.at(-1)?.received_at ?? 0
+          setNotice((existing) => {
+            const pending = new Set(existing.map(alertKey))
+            return snapshot.alerts.filter(
+              (a) =>
+                !a.acknowledged_at &&
+                (pending.has(alertKey(a)) || (!known.has(alertKey(a)) && a.received_at >= oldest)),
+            )
+          })
+        }
+        previous.current = snapshot
         setData(snapshot)
         setError('')
       }
@@ -431,6 +529,10 @@ function App() {
     const timer = setInterval(() => {
       if (!document.hidden) refresh()
     }, 15000)
+    const onVisible = () => {
+      if (!document.hidden) refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     const onHash = () => {
       setPage(pageFromHash())
       show(undefined)
@@ -438,6 +540,7 @@ function App() {
     window.addEventListener('hashchange', onHash)
     return () => {
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('hashchange', onHash)
     }
   }, [refresh])
@@ -517,7 +620,7 @@ function App() {
                 </>
               )}
               {page === 'Alerts' ? (
-                <AlertList {...{ data, open }} />
+                <AlertList key={reviewKey} {...{ data, open }} />
               ) : (
                 <Fleet
                   key={page}
@@ -525,6 +628,17 @@ function App() {
                   all={page === 'Canaries'}
                   value={filter}
                   set={setFilter}
+                />
+              )}
+              {notice.length > 0 && !modal && (
+                <AlertNotice
+                  alerts={notice}
+                  dismiss={() => setNotice([])}
+                  review={() => {
+                    setNotice([])
+                    resetFilters((n) => n + 1)
+                    go('Alerts')
+                  }}
                 />
               )}
               {modal && (

@@ -234,7 +234,7 @@ func (w *webhook) send(req *http.Request) error {
 }
 
 func matches(filter config.AlertFilter, event events.Event) bool {
-	return containsOrEmpty(filter.Services, event.ServiceID) && containsOrEmpty(filter.Protocols, event.Service)
+	return containsOrEmpty(filter.Services, event.ServiceID) && containsOrEmpty(filter.Protocols, event.Service) && containsOrEmpty(filter.Actions, event.Action)
 }
 
 func containsOrEmpty(values []string, value string) bool {

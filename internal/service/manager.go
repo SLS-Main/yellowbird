@@ -27,6 +27,20 @@ type listenerBase struct {
 	fail         func(error)
 }
 
+func (l listenerBase) eventMetadata() map[string]string {
+	m := cloneMap(l.config.Metadata)
+	if l.config.Hostname != "" {
+		m["decoy_hostname"] = l.config.Hostname
+	}
+	if l.config.Type == "smb" && len(l.config.Files) > 0 {
+		m["decoy_share"] = l.config.Share
+		if m["decoy_share"] == "" {
+			m["decoy_share"] = "Public"
+		}
+	}
+	return m
+}
+
 type binding struct {
 	raw      *net.TCPListener
 	listener net.Listener

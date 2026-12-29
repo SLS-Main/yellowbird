@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { configuration, validateDraft, status, type Canary, type Service } from '../worker/model.ts'
 import { respond, route } from '../worker/index.ts'
-import type { Env } from '../worker/api.ts'
+import { agents, alertContext, type Env } from '../worker/api.ts'
+import actions from '../internal/events/actions.json' with { type: 'json' }
 import { command, digest, installScript } from '../worker/installer.ts'
 
 test('service allowlist and valid wire configuration', () => {
@@ -68,6 +69,86 @@ test('advanced settings validate virtual paths and assign a hostname only to com
   assert.throws(() => validateDraft({ ...base, services, hostname: 'a\r\nb' }))
 })
 
+test('managed events accept every registered action and reject unrelated protocols', async () => {
+  const batches: unknown[][] = []
+  const env = {
+    DB: { prepare: () => ({ bind: () => ({ first: async () => ({ services: '[]' }) }) }) },
+    EVENTS: { sendBatch: async (items: unknown[]) => batches.push(items) },
+  } as unknown as Env
+  const post = async (events: unknown[]) =>
+    respond(() =>
+      agents(
+        new Request('https://agents.example.org/v1/agents/lab/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer agent_' + '1'.repeat(64) },
+          body: JSON.stringify(events),
+        }),
+        env,
+      ),
+    )
+  const base = {
+    agent_id: 'lab',
+    occurred_at: new Date().toISOString(),
+    remote_addr: '192.0.2.24:1234',
+    local_addr: '192.0.2.1:21',
+  }
+  const items = Object.entries(actions).flatMap(([action, definition]) =>
+    definition.protocols.map((service) => ({ ...base, id: `${service}-${action}`, action, service })),
+  )
+  assert.equal((await post(items)).status, 202)
+  assert.equal(batches[0].length, items.length)
+  for (const action of ['file_download', 'unknown', 'constructor']) {
+    assert.equal((await post([{ ...base, id: 'wrong', action, service: 'ssh' }])).status, 400)
+  }
+  assert.equal(batches.length, 1)
+})
+
+test('alert context includes configured names and omits unknown paths, payloads and arbitrary labels', () => {
+  const c = {
+    hostname: 'nas',
+    services: [
+      { type: 'smb', port: 445, share: 'Records', files: [{ path: 'Ops/May.csv', content: 'test' }] },
+      { type: 'https', port: 443, hostname: 'web' },
+    ],
+  } as Canary
+  const metadata = {
+    decoy_path: '/ops/MAY.csv',
+    file_size: '4',
+    decoy_hostname: 'nas',
+    decoy_share: 'Records',
+    payload: 'ignore',
+  }
+  assert.deepEqual(alertContext(c, 'smb', 'file_download', metadata), {
+    decoy_path: '/Ops/May.csv',
+    file_size: 4,
+    decoy_hostname: 'nas',
+    share_name: 'Records',
+    http_method: null,
+    http_status: null,
+  })
+  assert.equal(alertContext(c, 'smb', 'file_read', { decoy_path: '/Ops' }).decoy_path, null)
+  assert.equal(alertContext(c, 'smb', 'directory_list', metadata).decoy_path, null)
+  assert.equal(alertContext(c, 'smb', 'write_denied', { decoy_path: '/Ops/other.csv' }).decoy_path, null)
+  assert.equal(alertContext(c, 'smb', 'directory_open', { decoy_path: '/ops' }).decoy_path, '/Ops')
+  assert.deepEqual(
+    alertContext(c, 'https', 'http_request', {
+      method: 'POST',
+      status: '403',
+      decoy_hostname: 'web',
+      path: '/secret',
+    }),
+    {
+      decoy_path: null,
+      file_size: null,
+      decoy_hostname: 'web',
+      share_name: null,
+      http_method: 'POST',
+      http_status: 403,
+    },
+  )
+  assert.equal(alertContext(c, 'https', 'http_request', { method: 'UNRECOGNIZED' }).http_method, null)
+})
+
 test('production admin assets and API require Access, and the agent host cannot serve them', async () => {
   const env = {
     ADMIN_HOST: 'admin.example.org',
@@ -103,6 +184,7 @@ test('offline transitions emit exactly one alert per outage', () => {
   const db = new DatabaseSync(':memory:')
   db.exec(readFileSync('migrations/0001_control.sql', 'utf8'))
   db.exec(readFileSync('migrations/0002_decoy_path.sql', 'utf8'))
+  db.exec(readFileSync('migrations/0003_alert_context.sql', 'utf8'))
   db.exec(
     `INSERT INTO canaries(id,name,location,services,bind_ip,created_at) VALUES('one','one','','[]','127.0.0.1',100)`,
   )

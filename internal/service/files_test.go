@@ -20,7 +20,7 @@ func TestFTPReadOnly(t *testing.T) {
 	const addr = "127.0.0.1:0"
 	cfg := config.Config{Agent: config.AgentConfig{ID: "lab", MaxConnections: 2, CaptureBytes: 100},
 		Services: []config.ServiceConfig{{Type: "ftp", ID: "ftp", Hostname: "reports.example.test", Listen: addr, Files: []config.DecoyFile{{Path: "Sales/April.csv", Content: "sales,10\n"}}}}}
-	got := make(chan events.Event, 8)
+	got := make(chan events.Event, 32)
 	m, err := Prepare(context.Background(), cfg, nil, func(e events.Event) { got <- e }, func(err error) { t.Error(err) })
 	if err != nil {
 		t.Fatal(err)
@@ -46,11 +46,21 @@ func TestFTPReadOnly(t *testing.T) {
 		return line
 	}
 	send("", "220 reports.example.test ")
+	send("USER staff", "530")
 	send("USER anonymous", "230")
 	send("PORT 127,0,0,1,0,80", "550")
 	send("STOR hidden", "550")
 	send("RETR ../../etc/passwd", "550")
 	send("CWD Sales", "250")
+	send("SIZE April.csv", "213")
+	send("MLST April.csv", "250-Listing")
+	send("", " type=file;size=9;")
+	send("", "250 End")
+	send("SITE CHMOD 777 April.csv", "550")
+	send("RETR April.csv", "425")
+	send("DELE April.csv", "550")
+	send("RNFR April.csv", "550")
+	send("MKD New", "550")
 	for _, tc := range []struct{ cmd, want string }{{"NLST", "April.csv\r\n"}, {"RETR April.csv", "sales,10\n"}} {
 		var port int
 		fmt.Sscanf(send("EPSV", "229"), "229 Entering Extended Passive Mode (|||%d|)", &port)
@@ -68,11 +78,16 @@ func TestFTPReadOnly(t *testing.T) {
 		send("", "226")
 	}
 	send("QUIT", "221")
-	for _, action := range []string{"connection", "directory_list", "file_read"} {
+	for _, action := range []string{
+		"connection", "login_denied", "guest_login", "access_denied", "write_denied", "path_missing",
+		"directory_open", "metadata_query", "metadata_query", "attributes_denied", "file_open",
+		"transfer_failed", "delete_denied", "rename_denied", "mkdir_denied", "directory_list",
+		"file_open", "file_read", "file_download",
+	} {
 		select {
 		case e := <-got:
-			if e.Action != action || e.Payload != "" || (action == "file_read" && e.Metadata["decoy_path"] != "/Sales/April.csv") {
-				t.Fatalf("unexpected event: %+v", e)
+			if e.Action != action || events.ActionLabel(action) == "" || e.Payload != "" || (action == "file_download" && (e.Metadata["decoy_path"] != "/Sales/April.csv" || e.Metadata["file_size"] != "9")) || (action == "path_missing" && e.Metadata["decoy_path"] != "") {
+				t.Fatalf("expected %s, got %+v", action, e)
 			}
 		case <-time.After(time.Second):
 			t.Fatal("missing " + action)
@@ -82,13 +97,22 @@ func TestFTPReadOnly(t *testing.T) {
 
 func TestSMBGuestShare(t *testing.T) {
 	var alerts []string
-	s := smbSession{root: virtualTree([]config.DecoyFile{{Path: "April.csv", Content: "sales,10\n"}}), hostname: "nas-01", share: "Reports", handles: map[uint64]*smbHandle{}, notify: func(a string, e *entry) { alerts = append(alerts, a+e.path) }}
+	s := smbSession{root: virtualTree([]config.DecoyFile{{Path: "April.csv", Content: "sales,10\n"}}), hostname: "nas-01", share: "Reports", handles: map[uint64]*smbHandle{}, notify: func(a string, e *entry) {
+		if events.ActionLabel(a) == "" {
+			t.Fatalf("unregistered action: %s", a)
+		}
+		if e != nil {
+			a += e.path
+		}
+		alerts = append(alerts, a)
+	}}
 	request := func(cmd byte, b []byte, status uint32) []byte {
 		t.Helper()
 		h := make([]byte, 64)
 		copy(h, "\xfeSMB\x40")
 		h[12] = cmd
 		out := s.respond(append(h, b...))
+		s.finishReads(true)
 		if len(out) < 64 || le.Uint32(out[8:]) != status {
 			t.Fatalf("SMB command %d: %x", cmd, out)
 		}
@@ -140,19 +164,48 @@ func TestSMBGuestShare(t *testing.T) {
 	if string(request(8, read, 0)[16:]) != "sales,10\n" {
 		t.Fatal("wrong contents")
 	}
-	request(9, nil, smbDenied)
-	request(17, nil, smbDenied)
+	request(9, read, smbDenied)
+	read[2], read[3] = 1, 10
+	request(17, read, smbDenied)
+	read[3] = 13
+	request(17, read, smbDenied)
 	read[8] = 255
 	request(8, read, 0xc0000011)
-	if strings.Join(alerts, ",") != "directory_list/,file_read/April.csv" {
+	if strings.Join(alerts, ",") != "access_denied,server_info,guest_login,share_denied,share_connect/,path_missing,directory_open/,directory_list/,file_open/April.csv,metadata_query/April.csv,file_read/April.csv,file_download/April.csv,write_denied/April.csv,rename_denied/April.csv,delete_denied/April.csv" {
 		t.Fatal(alerts)
 	}
 }
 
+func TestSMBDownloadCoverage(t *testing.T) {
+	var actions []string
+	s := smbSession{notify: func(action string, _ *entry) { actions = append(actions, action) }}
+	h := &smbHandle{file: &entry{content: "abcdef"}}
+	send := func(start, end int, success bool) {
+		s.pending = []smbRead{{h, start, end}}
+		s.finishReads(success)
+	}
+	send(3, 6, true)
+	send(3, 6, true)
+	send(0, 2, true)
+	send(2, 3, false)
+	if strings.Join(actions, ",") != "file_read,transfer_failed" {
+		t.Fatal(actions)
+	}
+	send(1, 4, true)
+	send(0, 6, true)
+	if strings.Join(actions, ",") != "file_read,transfer_failed,file_download" {
+		t.Fatal(actions)
+	}
+}
+
 func TestCustomServiceResponses(t *testing.T) {
-	h := httpListener{listenerBase: listenerBase{config: config.ServiceConfig{Hostname: "portal.example.test", Page: &config.Page{Title: "Maintenance {hostname}", Message: "<script>bad</script>", Status: 503}}, sink: func(events.Event) {}}}
+	var alert events.Event
+	h := httpListener{listenerBase: listenerBase{config: config.ServiceConfig{Hostname: "portal.example.test", Page: &config.Page{Title: "Maintenance {hostname}", Message: "<script>bad</script>", Status: 503}}, sink: func(e events.Event) { alert = e }}}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if alert.Metadata["status"] != "503" || alert.Metadata["method"] != "GET" || alert.Metadata["decoy_hostname"] != "portal.example.test" {
+		t.Fatal(alert)
+	}
 	if w.Code != 503 || w.Header().Get("X-Served-By") != "portal.example.test" || strings.Contains(w.Body.String(), "<script>") || !strings.Contains(w.Body.String(), "Maintenance portal.example.test") {
 		t.Fatal(w.Body.String())
 	}

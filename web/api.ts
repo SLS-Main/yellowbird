@@ -1,4 +1,4 @@
-import { protocols, type Alert, type Canary, type Snapshot } from '../worker/model'
+import { actionDefinition, protocols, type Alert, type Canary, type Snapshot } from '../worker/model'
 export async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch('/api/' + path, {
     method,
@@ -21,12 +21,9 @@ export function ago(t: number | null, now: number) {
   return `${Math.floor(s / 86400)}d ago`
 }
 export function title(a: Alert) {
-  if (a.protocol !== 'health' && a.action === 'file_read') return `${protocols[a.protocol][0]} file read`
-  if (a.protocol !== 'health' && a.action === 'directory_list')
-    return `${protocols[a.protocol][0]} directory listing`
-  return a.protocol === 'health'
-    ? 'Canary offline'
-    : `${protocols[a.protocol][0]} ${a.action === 'http_request' ? 'request' : 'connection'}`
+  if (a.protocol === 'health') return 'Canary offline'
+  const method = a.http_method ? `${a.http_method} ` : ''
+  return `${protocols[a.protocol][0]} ${method}${actionDefinition(a.action)?.label ?? a.action.replaceAll('_', ' ')}`
 }
 export function agent(data: Snapshot, a: Alert): Canary | undefined {
   return data.canaries.find((c) => c.id === a.agent_id)

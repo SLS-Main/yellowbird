@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/open-canary-platform/canary/internal/alerttemplate"
+	"github.com/open-canary-platform/canary/internal/events"
 )
 
 const (
@@ -85,6 +86,7 @@ type AlertsConfig struct {
 }
 
 type AlertFilter struct {
+	Actions   []string `json:"actions,omitempty"`
 	Services  []string `json:"services,omitempty"`
 	Protocols []string `json:"protocols,omitempty"`
 }
@@ -395,6 +397,11 @@ func (c *Config) validateAlerts(serviceIDs map[string]bool) error {
 }
 
 func validateFilter(field string, filter AlertFilter, serviceIDs map[string]bool) error {
+	for _, action := range filter.Actions {
+		if events.ActionLabel(action) == "" {
+			return fmt.Errorf("%s references unsupported action %q", field, action)
+		}
+	}
 	for _, id := range filter.Services {
 		if id == "" || (serviceIDs != nil && !serviceIDs[id]) {
 			return fmt.Errorf("%s references unknown service %q", field, id)

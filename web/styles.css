@@ -634,6 +634,56 @@ dialog input:not([type='checkbox']) {
 .alerts {
   overflow: hidden;
 }
+.full .panel-head {
+  min-height: 68px;
+  height: auto;
+  padding-block: 14px;
+  flex-wrap: wrap;
+}
+.full .filter select {
+  max-width: 208px;
+}
+.alert-notice {
+  display: flex;
+  position: fixed;
+  z-index: 3;
+  bottom: 18px;
+  right: 18px;
+  width: min(390px, calc(100vw - 36px));
+  padding: 14px;
+  align-items: flex-start;
+  gap: 12px;
+  background: #191d24;
+  color: white;
+  border-radius: 12px;
+  box-shadow: 0 5px 25px #10141e33;
+}
+.alert-notice > svg {
+  color: var(--yellow);
+}
+.alert-notice button:first-of-type {
+  flex: 1;
+  display: grid;
+  justify-content: start;
+  gap: 5px;
+  text-align: left;
+}
+.alert-notice strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.alert-notice span {
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 430;
+  color: #d7dce5;
+  max-height: 20vh;
+  overflow: auto;
+}
+.alert-notice .icon:hover {
+  background: #343944;
+}
 .alert-row {
   display: flex;
   width: 100%;
@@ -1467,6 +1517,17 @@ dd {
   }
   .tools {
     gap: 6px;
+  }
+  .full .tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .full .search {
+    grid-column: 1/-1;
+  }
+  .full .filter select {
+    width: 100%;
+    max-width: none;
   }
   .filter select {
     font-size: 12px;

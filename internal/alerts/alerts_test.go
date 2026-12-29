@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,39 @@ import (
 )
 
 func boolValue(value bool) *bool { return &value }
+
+func TestDownloadAlertRouting(t *testing.T) {
+	var log bytes.Buffer
+	dir := t.TempDir()
+	manager, err := New(config.AlertsConfig{Webhooks: []config.WebhookAlertConfig{{
+		ID: "downloads", URL: "https://example.test/alert", Filter: config.AlertFilter{Actions: []string{"file_download"}},
+		BodyTemplate: `{{.ActionLabel}} {{.Hostname}} {{.Share}} {{.DecoyPath}} {{.FileSize}}`,
+	}}}, dir, 10, slog.New(slog.NewTextHandler(&log, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	for _, action := range []string{"file_open", "file_read", "file_download"} {
+		manager.Notify(events.Event{Service: "smb", ServiceID: "files", Action: action, Metadata: map[string]string{"decoy_hostname": "nas", "decoy_share": "Finance", "decoy_path": "/Sales.csv", "file_size": "42"}})
+	}
+	if !strings.Contains(log.String(), "SMB file downloaded /Sales.csv (42 bytes)") {
+		t.Fatal(log.String())
+	}
+	w := manager.webhooks[0]
+	items, err := w.spool.List(10)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("incorrect queue: %v %v", items, err)
+	}
+	req, err := w.request(context.Background(), items[0].Event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	body, err := io.ReadAll(req.Body)
+	if err != nil || string(body) != "file downloaded nas Finance /Sales.csv 42" {
+		t.Fatalf("bad body %q %v", body, err)
+	}
+}
 
 func TestFileAlertFilter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alerts.jsonl")
