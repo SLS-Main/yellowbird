@@ -1,8 +1,8 @@
 // Wrangler has privileged developer endpoints. Only forward Yellowbird routes
 // through this TLS listener, leaving Wrangler itself bound to loopback.
 import { execFileSync } from 'node:child_process'
-import { randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { X509Certificate } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { createServer } from 'node:https'
 import { BlockList } from 'node:net'
@@ -27,7 +27,6 @@ const dir = `.wrangler/lan/${ip}`
 mkdirSync(dir, { recursive: true, mode: 0o700 })
 const certFile = `${dir}/cert.pem`
 const keyFile = `${dir}/key.pem`
-const passwordFile = `${dir}/password`
 if (
   !existsSync(certFile) ||
   !existsSync(keyFile) ||
@@ -53,12 +52,6 @@ if (
     `subjectAltName=IP:${ip}`,
   ])
 }
-if (!existsSync(passwordFile)) {
-  writeFileSync(passwordFile, randomBytes(24).toString('base64url') + '\n', { flag: 'wx', mode: 0o600 })
-}
-const password = readFileSync(passwordFile, 'utf8').trim()
-if (password.length < 24) throw Error(`Invalid password file: ${passwordFile}`)
-const auth = Buffer.from('Basic ' + Buffer.from('yellowbird:' + password).toString('base64'))
 const cert = readFileSync(certFile)
 const worker = await unstable_dev('worker/local.ts', {
   config: 'wrangler.local.jsonc',
@@ -89,17 +82,10 @@ const server = createServer({ cert, key: readFileSync(keyFile), minVersion: 'TLS
   const headers = { 'accept-encoding': 'identity' }
   if (machine) {
     if (req.headers.authorization?.startsWith('Bearer ')) headers.authorization = req.headers.authorization
-  } else {
-    const supplied = Buffer.from(req.headers.authorization || '')
-    if (supplied.length !== auth.length || !timingSafeEqual(supplied, auth)) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="Yellowbird LAN"')
-      return reject(401)
-    }
-    if (!['GET', 'HEAD'].includes(req.method)) {
-      if (req.headers.origin !== origin || req.headers['x-yellowbird'] !== '1') return reject(403)
-      headers.origin = local
-      headers['x-yellowbird'] = '1'
-    }
+  } else if (!['GET', 'HEAD'].includes(req.method)) {
+    if (req.headers.origin !== origin || req.headers['x-yellowbird'] !== '1') return reject(403)
+    headers.origin = local
+    headers['x-yellowbird'] = '1'
   }
   for (const name of ['content-type', 'content-length', 'if-none-match']) {
     if (req.headers[name]) headers[name] = req.headers[name]
@@ -126,6 +112,6 @@ server.on('error', (err) => {
   stop()
 })
 server.listen(port, ip, () => {
-  console.log(`Yellowbird: ${origin} · username yellowbird · password file ${passwordFile}`)
+  console.log(`Yellowbird: ${origin} · anyone on this subnet can administer the preview`)
   console.log(`TLS SHA-256: ${new X509Certificate(cert).fingerprint256}`)
 })

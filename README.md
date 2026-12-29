@@ -18,7 +18,7 @@ npm run dev
 
 Visit `http://127.0.0.1:8787`. The local preview includes sample agents and alert history. Keep this unauthenticated preview on loopback. The production dashboard starts empty.
 
-To share the preview on a trusted LAN, stop `npm run dev` and run `npm run dev:lan -- <private-IPv4-address>` using the host's LAN address. This requires OpenSSL. Open `https://<private-IPv4-address>:8787` from the same subnet. Verify the self-signed certificate fingerprint against the terminal output before signing in as `yellowbird`. The terminal shows the path to the generated password file. See [LAN preview](docs/dashboard.md#lan-preview) for details.
+To share the preview on a trusted LAN, stop `npm run dev` and run `npm run dev:lan -- <private-IPv4-address>` using the host's LAN address. This requires OpenSSL. Open `https://<private-IPv4-address>:8787` from the same subnet. Anyone on that subnet can administer the preview without signing in. See [LAN preview](docs/dashboard.md#lan-preview) for details.
 
 For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Choose a pinned public GitHub release or host your own builds in R2. On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the Yellowbird agent is online **and** its configuration has synced.
 

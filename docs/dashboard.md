@@ -77,9 +77,9 @@ The dashboard refreshes every 15 seconds and lists the latest 100 alerts. The sc
 
 For a trusted lab, stop any running preview and run `npm run dev:lan -- <private-IPv4-address>` with a private IPv4 address assigned to the host. This starts the same sample workspace. Only the chosen interface and its subnet can reach the HTTPS listener on port 8787. Wrangler and its developer endpoints stay on loopback. Use the production Access setup for a shared deployment.
 
-Open the printed HTTPS URL. OpenSSL generates a self-signed certificate valid for 30 days. Compare its SHA-256 fingerprint with the terminal output before entering credentials. The username is `yellowbird`. Read the password on the host with `cat .wrangler/lan/<private-IPv4-address>/password`. To rotate it, stop the preview, remove that password file and restart. Keep the password and `key.pem` private.
+Open the printed HTTPS URL. Anyone on the subnet can view and change the preview, including creating or deleting agents, without signing in. OpenSSL generates a self-signed certificate valid for 30 days. Compare its SHA-256 fingerprint with the terminal output. The certificate is at `.wrangler/lan/<private-IPv4-address>/cert.pem`. Keep `key.pem` private.
 
-The dashboard and its API require the preview login. The installer and binaries are available to the subnet, and enrollment and agent requests still require bearer tokens. To test enrollment, the Linux host must trust the preview's `cert.pem` for both curl and the service. Use an isolated test host or the deployed HTTPS endpoint. Do not disable TLS verification.
+The installer and binaries are available to the subnet. Enrollment and agent requests still require bearer tokens. To test enrollment, the Linux host must trust the preview's `cert.pem` for both curl and the service. Use an isolated test host or the deployed HTTPS endpoint. Do not disable TLS verification.
 
 ## Local verification
 
