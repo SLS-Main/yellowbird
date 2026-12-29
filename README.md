@@ -1,8 +1,11 @@
-# Yellowbird
+<p align="center">
+  <img src="web/public/yellowbird.svg" width="96" height="88" alt="Yellowbird logo">
+</p>
+<h1 align="center">Yellowbird</h1>
 
-Canary is a Linux-first deception agent for detecting unexpected access to services that should never receive legitimate traffic. The agent is a single Go binary, runs standalone, and can connect to either an on-premises or cloud-hosted orchestrator.
+Yellowbird detects unexpected access to decoy services on Linux. Run the single Go binary on its own or manage a fleet of agents from the Yellowbird dashboard.
 
-This repository contains a Linux agent and a single-workspace management dashboard for controlled lab evaluation. The dashboard supports configuration, one-time enrollment, heartbeats, interaction and offline alerts, and acknowledgment.
+This release is intended for controlled lab evaluation. The single-workspace dashboard supports configuration, one-time enrollment, health monitoring and alert acknowledgment.
 
 ## Dashboard
 
@@ -13,9 +16,9 @@ npm ci
 npm run dev
 ```
 
-Visit `http://127.0.0.1:8787`. The local preview has sample canaries and alert history. Never expose the preview to the network. It runs without authentication. The production dashboard starts empty.
+Visit `http://127.0.0.1:8787`. The local preview includes sample agents and alert history. Keep this unauthenticated preview on loopback. The production dashboard starts empty.
 
-For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Choose a pinned public GitHub release or host your own builds in R2. On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the canary is online **and** its configuration has synced.
+For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Choose a pinned public GitHub release or host your own builds in R2. On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the Yellowbird agent is online **and** its configuration has synced.
 
 ## Current capabilities
 
@@ -47,7 +50,7 @@ Validate without starting listeners:
 ./bin/canary -config configs/canary.example.json -validate
 ```
 
-The example binds all eight decoys to **loopback only**, with payload capture disabled. From another terminal, run `curl http://127.0.0.1:8080/check` and inspect `data/alerts.jsonl`. Set each `listen` address to the intended canary interface for network deployments.
+The example binds all eight decoys to **loopback only**, with payload capture disabled. From another terminal, run `curl http://127.0.0.1:8080/check` and inspect `data/alerts.jsonl`. Set each `listen` address to the intended network interface for deployment.
 
 The [systemd unit](packaging/systemd/canary.service) expects a dedicated `canary` user/group, `/usr/local/bin/canary` and `/etc/canary/config.json`. Set `agent.data_dir` to `/var/lib/canary`. The unit creates that directory with mode `0700` and grants low-port binding capability. Protect configuration and key files from other users.
 
@@ -109,10 +112,10 @@ Templates control the exact wording and content for each destination, including 
     "webhooks": [{
       "id": "soc",
       "enabled": true,
-      "url": "https://soc.example.net/hooks/canary",
-      "headers": {"X-Canary-Agent": "{{ .AgentID }}"},
+      "url": "https://soc.example.net/hooks/yellowbird",
+      "headers": {"X-Yellowbird-Agent": "{{ .AgentID }}"},
       "content_type": "application/json",
-      "body_template": "{\"title\":{{ quote (printf \"Canary alert on %s\" .ServiceID) }},\"source_ip\":{{ quote .RemoteIP }}}"
+      "body_template": "{\"title\":{{ quote (printf \"Yellowbird alert on %s\" .ServiceID) }},\"source_ip\":{{ quote .RemoteIP }}}"
     }]
   }
 }
