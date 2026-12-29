@@ -9,7 +9,9 @@
     "build": "vite build && node scripts/installer.mjs",
     "check": "tsc --noEmit",
     "db:local": "wrangler d1 migrations apply DB --local -c wrangler.local.jsonc",
-    "dev": "node scripts/local.mjs && npm run build && npm run db:local && wrangler dev --local -c wrangler.local.jsonc",
+    "dev:prepare": "node scripts/local.mjs && npm run build && npm run db:local",
+    "dev": "npm run dev:prepare && wrangler dev --local -c wrangler.local.jsonc",
+    "dev:lan": "npm run dev:prepare && node scripts/lan.mjs",
     "release": "node scripts/release.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:ui": "playwright test"

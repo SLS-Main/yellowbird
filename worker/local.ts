@@ -82,7 +82,7 @@ async function sample(db: D1Database) {
 let seeding: Promise<void> | undefined
 export default {
   ...worker,
-  fetch(req: Request, env: Env) {
+  fetch(req: Request, env: Env & { LAN_HOST?: string }) {
     return respond(async () => {
       const url = new URL(req.url)
       requireValue(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'Local preview only', 403)
@@ -93,7 +93,7 @@ export default {
           seeding = undefined
         }
       }
-      return route(req, { ...env, AGENT_HOST: url.host }, true)
+      return route(req, { ...env, AGENT_HOST: env.LAN_HOST || url.host }, true)
     })
   },
 }
