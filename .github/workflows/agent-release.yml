@@ -1,0 +1,34 @@
+name: Linux agent release
+on:
+  push:
+    tags:
+      - 'agent-v*'
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check tag, test and cross-compile
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^agent-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          make check
+          node scripts/release.mjs
+      - name: Publish binaries and digest manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            dist/agents/canary-linux-amd64 dist/agents/canary-linux-arm64 dist/release.json

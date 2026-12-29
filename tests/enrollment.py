@@ -76,7 +76,7 @@ try:
     subprocess.run(["bash", "-n"], input=script, check=True)
     assert hashlib.sha256(script).hexdigest() in created["command"]
     arch = "ARM64" if platform.machine() == "aarch64" else "AMD64"
-    digest = re.search(rb"digest='([a-f0-9]+)'", script) if arch == "AMD64" else re.search(rb"arm64\) digest='([a-f0-9]+)'", script)
+    digest = re.search(rb"arch=" + arch.lower().encode() + rb"; digest='([a-f0-9]+)'", script)
     sha = digest[1].decode()
     binary = call("/downloads/" + sha)
     assert hashlib.sha256(binary).hexdigest() == sha

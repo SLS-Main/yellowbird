@@ -15,7 +15,7 @@ npm run dev
 
 Visit `http://127.0.0.1:8787`. The local preview has sample canaries and alert history. Never expose the preview to the network. It runs without authentication. The production dashboard starts empty.
 
-For a real deployment follow the [dashboard setup guide](docs/dashboard.md). On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the canary is online **and** its configuration has synced.
+For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Choose a pinned public GitHub release or host your own builds in R2. On the deployed dashboard, click **Add canary**, choose a name, location, interface and unused service ports, and select **Create canary**. Copy the generated Bash block onto the target Linux host within 15 minutes. Verify that the canary is online **and** its configuration has synced.
 
 ## Current capabilities
 

@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -83,4 +84,21 @@ test('command pins the installer and passes token outside argv', async () => {
   assert.ok(cmd.includes(`<<<'yb_test'`))
   assert.ok(!script.includes('yb_test'))
   assert.ok(script.includes('User=canary') && !/@[A-Z0-9]+@/.test(script))
+})
+
+test('GitHub mode only redirects the public binary download', () => {
+  const origin = 'https://agents.example.org'
+  const script = installScript(origin, 'agent-v1.2.3')
+  execFileSync('bash', ['-n'], { input: script })
+  assert.ok(
+    script.includes(
+      'https://github.com/SLS-Main/yellowbird/releases/download/agent-v1.2.3/canary-linux-$arch',
+    ),
+  )
+  assert.ok(script.includes('sha256sum -c -'))
+  assert.ok(script.includes(`origin='${origin}'`))
+  assert.ok(script.includes('-H @- "$origin/v1/enroll"'))
+  assert.ok(!script.includes('$origin/downloads'))
+  assert.throws(() => installScript(origin, 'latest'))
+  assert.ok(installScript(origin, '').includes('$origin/downloads/$digest'))
 })

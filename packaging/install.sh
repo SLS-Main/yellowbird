@@ -14,8 +14,8 @@ if getent passwd canary >/dev/null || getent group canary >/dev/null; then
   fail 'A canary account or group already exists'
 fi
 case "$(uname -m)" in
-  x86_64) digest='@AMD64@' ;;
-  aarch64|arm64) digest='@ARM64@' ;;
+  x86_64) arch=amd64; digest='@AMD64@' ;;
+  aarch64|arm64) arch=arm64; digest='@ARM64@' ;;
   *) fail 'Supported architectures: x86_64, arm64' ;;
 esac
 origin='@ORIGIN@'
@@ -23,7 +23,7 @@ IFS= read -r token
 [[ $token =~ ^yb_[a-f0-9]{64}$ ]] || fail 'Invalid enrollment token'
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl --disable --proto '=https' -fsS --max-time 120 "$origin/downloads/$digest" -o "$tmp/canary"
+curl --disable --proto '=https' --proto-redir '=https' -fsSL --max-time 120 "@DOWNLOAD@" -o "$tmp/canary"
 printf '%s  %s\n' "$digest" "$tmp/canary" | sha256sum -c -
 # Token and long-lived credential never appear in process arguments or URLs.
 printf 'Authorization: Bearer %s\n' "$token" | curl --disable --proto '=https' -fsS --max-time 30 \

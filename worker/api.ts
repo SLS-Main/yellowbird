@@ -14,7 +14,7 @@ import {
 export interface Env {
   DB: D1Database
   EVENTS: Queue<Alert>
-  BINARIES: R2Bucket
+  BINARIES?: R2Bucket
   ASSETS: Fetcher
   ADMIN_HOST: string
   AGENT_HOST: string
@@ -157,7 +157,11 @@ export async function agents(req: Request, env: Env) {
     return new Response(installScript(origin), { headers: { 'Content-Type': 'text/plain' } })
   if (req.method === 'GET' && path.startsWith('/downloads/')) {
     const hash = path.slice('/downloads/'.length)
-    requireValue(release && [release.amd64, release.arm64].includes(hash), 'Missing release', 404)
+    requireValue(
+      env.BINARIES && release && [release.amd64, release.arm64].includes(hash),
+      'Missing release',
+      404,
+    )
     const obj = await env.BINARIES.get('agents/' + hash)
     requireValue(obj, 'Missing binary', 404)
     return new Response(obj.body, { headers: { 'Content-Type': 'application/octet-stream' } })

@@ -10,7 +10,7 @@ One deployment manages one fleet. All users allowed into the console have admini
 
 ## Provision and deploy
 
-Use Node 24, npm, Go and a Wrangler login with access to the target account. All commands run from the repository root. `wrangler.local.jsonc` is strictly for loopback development.
+Use Node 24, npm and a Wrangler login with access to the target account. All commands run from the repository root. `wrangler.local.jsonc` is strictly for loopback development. Choose either a pinned GitHub release or private R2 storage for binary distribution. Both use the same dashboard command and one-time enrollment exchange.
 
 ```sh
 npm ci
@@ -19,22 +19,43 @@ cp wrangler.jsonc wrangler.deploy.jsonc
 npx wrangler d1 create yellowbird
 npx wrangler queues create yellowbird-events
 npx wrangler queues create yellowbird-dead
-npx wrangler r2 bucket create yellowbird-releases
 ```
 
 Edit the ignored `wrangler.deploy.jsonc`: replace both custom domains and their matching `ADMIN_HOST` and `AGENT_HOST` values, the D1 database ID, `ACCESS_ISSUER` and `ACCESS_AUD`. Keep `run_worker_first` enabled so even dashboard assets go through authorization. Configure the account ID explicitly if you have several accounts.
 
+### Option A: published Linux release
+
+Once a version is available on [GitHub Releases](https://github.com/SLS-Main/yellowbird/releases), remove `r2_buckets` from `wrangler.deploy.jsonc` and build with its exact tag, for example:
+
 ```sh
+YELLOWBIRD_RELEASE=agent-v1.2.3 npm run build
+```
+
+The build fetches that tag's `release.json`. Linux hosts download the matching architecture from GitHub and verify it against the pinned digest before enrollment. Only the public binary request follows HTTPS redirects. Tokens never go to GitHub. The build fails if the tag or manifest is invalid. Set `YELLOWBIRD_RELEASE` on each production build.
+
+Maintainers: pushing a reviewed `agent-vX.Y.Z` tag triggers `.github/workflows/agent-release.yml` to test and publish both Linux binaries and `release.json`. Protect the tag pattern and enable immutable releases. No tag is published by ordinary pushes to `main`.
+
+### Option B: all-Cloudflare with private R2
+
+Use this option before the first public release or for private builds. Install Go, keep `r2_buckets` in the deployment configuration and run:
+
+```sh
+npx wrangler r2 bucket create yellowbird-releases
 npm run release
 npm run build
-npm run check
-npm test
-npx wrangler d1 migrations apply DB --remote -c wrangler.deploy.jsonc
 for arch in amd64 arm64; do
   digest=$(node -p "require('./dist/release.json')['$arch']")
   npx wrangler r2 object put "yellowbird-releases/agents/$digest" --remote \
     --file "dist/agents/canary-linux-$arch" -c wrangler.deploy.jsonc
 done
+```
+
+### Deploy either build
+
+```sh
+npm run check
+npm test
+npx wrangler d1 migrations apply DB --remote -c wrangler.deploy.jsonc
 npx wrangler deploy -c wrangler.deploy.jsonc
 ```
 
@@ -56,7 +77,7 @@ The dashboard refreshes every 15 seconds and lists the latest 100 alerts. The sc
 
 `npm run dev` builds assets, populates local R2, migrates a local D1 and runs a separate developer entry point on loopback. Only that entry point seeds example data. Re-run `npm run release` after Go changes. Use `npx playwright install chromium` and `npm run test:ui` for browser tests.
 
-To test real agent enrollment without changing the host, first populate local state as above, then start the local preview with a trusted test certificate:
+To test real agent enrollment without changing the host, first populate local state as above. Stop the HTTP preview before starting the HTTPS preview; two instances sharing local D1 state can lock the database. Start with a test certificate:
 
 ```sh
 tmp=$(mktemp -d)
