@@ -13,11 +13,16 @@ import {
   type Snapshot,
   type Alert,
   type Installation,
+  type Endpoint,
+  type EndpointKind,
 } from '../worker/model'
 import { agent, request, title, targets, affected, icmpType } from './api'
 import { Advanced } from './advanced'
+import { DestinationForm } from './destinations'
 
 export type Modal =
+  | { kind: 'endpoint'; endpoint?: Endpoint; provider?: EndpointKind }
+  | { kind: 'removeEndpoint'; endpoint: Endpoint }
   | { kind: 'edit'; canary?: Canary }
   | { kind: 'canary' | 'delete'; canary: Canary }
   | { kind: 'install'; install: Installation }
@@ -106,6 +111,8 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
   const target = install && data.canaries.find((c) => c.id === install.id)
   const registered = !upgrade && target?.enrolled_at
   const heading = {
+    endpoint: modal.kind === 'endpoint' && modal.endpoint ? 'Edit destination' : 'Add destination',
+    removeEndpoint: 'Delete destination?',
     edit: initial ? 'Edit canary' : 'Add canary',
     canary: canary?.name,
     delete: 'Delete canary?',
@@ -143,6 +150,34 @@ export function Dialogs({ modal, data, open, close, refresh }: Props) {
         <div className="error" role="alert">
           {error}
         </div>
+      )}
+      {modal.kind === 'endpoint' && (
+        <DestinationForm {...{ busy, run, close }} endpoint={modal.endpoint} provider={modal.provider} />
+      )}
+      {modal.kind === 'removeEndpoint' && (
+        <>
+          <p>
+            Delete <strong>{modal.endpoint.name}</strong> and its queued deliveries? Your alert history will
+            stay in Yellowbird.
+          </p>
+          <footer>
+            <button disabled={busy} onClick={close}>
+              Cancel
+            </button>
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await request(`endpoints/${modal.endpoint.id}`, 'DELETE')
+                  close()
+                })
+              }
+            >
+              Delete destination
+            </button>
+          </footer>
+        </>
       )}
       {modal.kind === 'edit' && (
         <form

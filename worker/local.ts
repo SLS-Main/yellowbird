@@ -1,7 +1,7 @@
 // Local preview entry point only. Never deploy this module.
 import worker, { route, respond } from './index.ts'
 import { protocols, requireValue, type Protocol } from './model.ts'
-import type { Env } from './api.ts'
+import { maintain, type Env } from './api.ts'
 
 const examples: [string, string, Protocol[]][] = [
   ['prod-web-01', 'US East', ['http', 'https', 'ssh']],
@@ -88,6 +88,14 @@ export default {
     return respond(async () => {
       const url = new URL(req.url)
       requireValue(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname), 'Local preview only', 403)
+      if (
+        url.pathname === '/local/maintain' &&
+        req.method === 'POST' &&
+        req.headers.get('X-Yellowbird') === '1'
+      ) {
+        await maintain(env)
+        return new Response(null, { status: 204 })
+      }
       if (url.pathname === '/api/dashboard') {
         try {
           await (seeding ??= sample(env.DB))

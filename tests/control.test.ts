@@ -278,6 +278,8 @@ test('production admin assets and API require Access, and the agent host cannot 
   for (const [url, code] of [
     ['https://admin.example.org/', 403],
     ['https://admin.example.org/api/dashboard', 403],
+    ['https://admin.example.org/api/endpoints', 403],
+    ['https://agents.example.org/api/endpoints', 404],
     ['https://admin.example.org/assets/public.js', 403],
     ['https://other.example.org/', 404],
     ['https://agents.example.org/api/dashboard', 404],
@@ -306,11 +308,15 @@ function database() {
   db.exec(readFileSync('migrations/0003_alert_context.sql', 'utf8'))
   db.exec(readFileSync('migrations/0004_scan_detection.sql', 'utf8'))
   db.exec(readFileSync('migrations/0005_icmp.sql', 'utf8'))
+  db.exec(readFileSync('migrations/0006_alert_endpoints.sql', 'utf8'))
   return db
 }
 
 test('discovery groups out-of-order echo summaries across canaries, once per window', () => {
   const db = database()
+  db.exec(
+    `INSERT INTO alert_endpoints(id,name,kind,enabled,actions,sealed) VALUES('ops','ops','smtp',1,'["network_discovery"]','sealed')`,
+  )
   for (const id of ['a', 'b', 'c'])
     db.prepare(
       `INSERT INTO canaries(id,name,location,services,bind_ip,created_at) VALUES(?,?,'','[]','127.0.0.1',100)`,
@@ -332,6 +338,7 @@ test('discovery groups out-of-order echo summaries across canaries, once per win
   echo('c', 105000)
   echo('c', 105000)
   assert.equal(groups().length, 1)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM alert_deliveries').get()?.n, 1)
   assert.deepEqual(JSON.parse(String(groups()[0].icmp)), {
     agents: ['a', 'b', 'c'],
     type: 8,

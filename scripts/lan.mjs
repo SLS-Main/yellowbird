@@ -75,7 +75,7 @@ const server = createServer({ cert, key: readFileSync(keyFile), minVersion: 'TLS
       path,
     )
   const dashboard =
-    /^\/(yellowbird\.svg|assets\/[\w.-]+|api\/(dashboard|canaries(\/[\w-]+(\/(token|upgrade))?)?|alerts\/[\w-]+\/[\w-]+))?$/.test(
+    /^\/(yellowbird\.svg|assets\/[\w.-]+|api\/(dashboard|endpoints(\/[\w-]+(\/test)?)?|canaries(\/[\w-]+(\/(token|upgrade))?)?|alerts\/[\w-]+\/[\w-]+))?$/.test(
       path,
     )
   if (!dashboard && !machine) return reject(404)
@@ -100,7 +100,17 @@ const server = createServer({ cert, key: readFileSync(keyFile), minVersion: 'TLS
   req.pipe(upstream)
 })
 
+// The local Worker runtime doesn't fire production cron triggers.
+const maintenance = setInterval(async () => {
+  try {
+    const res = await fetch(local + '/local/maintain', { method: 'POST', headers: { 'X-Yellowbird': '1' } })
+    if (!res.ok) throw Error()
+  } catch {
+    console.warn('Local alert maintenance failed')
+  }
+}, 60000)
 async function stop() {
+  clearInterval(maintenance)
   server.close()
   server.closeAllConnections()
   await worker.stop()

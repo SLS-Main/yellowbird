@@ -1,5 +1,43 @@
 import { test, expect } from '@playwright/test'
 
+test('configure, filter, test and remove a destination without exposing its credentials', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Destinations' }).click()
+  await page.getByRole('button', { name: /Email \(SMTP\)/ }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('SMTP host')).toBeVisible()
+  await dialog.getByLabel('Transport').selectOption('587')
+  await dialog.getByRole('combobox', { name: 'Type' }).selectOption('webhook')
+  const name = `ops-${Date.now()}`
+  await dialog.getByLabel('Destination name').fill(name)
+  await dialog.getByLabel('Webhook URL').fill('https://receiver.example.test/private-path')
+  await dialog.getByLabel('Bearer token').fill('private-token')
+  await dialog.getByLabel('Send notifications for').selectOption('selected')
+  await dialog.getByLabel('File downloaded').check()
+  await dialog.getByLabel('Enable delivery').uncheck()
+  await dialog.getByText('Save destination').click()
+  const row = page.getByRole('article').filter({ hasText: name })
+  await expect(row).toContainText('Paused')
+  await expect(row).toContainText('File downloaded')
+  const snapshot = await page.request.get('/api/dashboard')
+  expect(await snapshot.text()).not.toMatch(/private-token|private-path|sealed/)
+  await row.getByText('Send test').click()
+  await expect(row.getByRole('status')).toContainText('ALERT_HOSTS')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await row.getByText('Edit').click()
+  await expect(dialog.getByLabel('Webhook URL')).toHaveCount(0)
+  await expect(dialog.getByLabel('File downloaded')).toBeChecked()
+  await dialog.getByLabel('Enable delivery').check()
+  await dialog.getByText('Save changes').click()
+  await expect(row).toContainText('Enabled')
+  expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(390)
+  await row.getByLabel(`Delete ${name}`).click()
+  await dialog.getByRole('button', { name: 'Delete destination' }).click()
+  await expect(row).toHaveCount(0)
+})
+
 test('configure, copy, edit and remove a canary', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.goto('/')

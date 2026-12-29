@@ -1,6 +1,6 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
-import { admin, agents, consume, maintain, type Env } from './api.ts'
-import { Problem, requireValue, type Alert } from './model.ts'
+import { admin, agents, consume, maintain, type Env, type EventMessage } from './api.ts'
+import { Problem, requireValue } from './model.ts'
 
 let keys: ReturnType<typeof createRemoteJWKSet> | undefined
 async function identity(req: Request, env: Env) {
@@ -66,4 +66,4 @@ export default {
   fetch: (req: Request, env: Env) => respond(() => route(req, env)),
   queue: consume,
   scheduled: (_: ScheduledController, env: Env) => maintain(env),
-} satisfies ExportedHandler<Env, Alert>
+} satisfies ExportedHandler<Env, EventMessage>

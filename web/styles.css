@@ -350,6 +350,7 @@ h3 {
   letter-spacing: -0.02em;
 }
 .primary,
+.receiver-actions button,
 footer button,
 .pagination button,
 .error button {
@@ -391,6 +392,130 @@ button.primary:hover {
   box-shadow:
     0 2px 4px #1b233006,
     0 1px 2px #1b233003;
+}
+.delivery-note,
+.providers small,
+.receivers p {
+  color: var(--muted);
+  line-height: 1.55;
+}
+.providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 14px;
+}
+.providers button,
+.receivers article {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 15px;
+  align-items: center;
+  padding: 21px;
+  text-align: left;
+}
+.providers button:hover,
+.receiver-actions button:hover {
+  border-color: #d9b324;
+  background: #fffdf6;
+}
+.providers small,
+.receivers p {
+  display: block;
+  font-size: 13px;
+  font-weight: 440;
+  margin-top: 4px;
+}
+.receiver-icon {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  color: #886318;
+  background: #fff5cd;
+  border-radius: 11px;
+}
+.receivers article + article {
+  border-top: 1px solid var(--line);
+}
+.receivers h2 {
+  flex-wrap: wrap;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.receivers h2 span {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  letter-spacing: 0;
+  background: #f0f2f5;
+  color: var(--muted);
+}
+.receivers .on,
+.receivers .test-sent {
+  color: #037950;
+}
+.receivers .on {
+  background: #e9fcf0;
+}
+.receivers .danger {
+  color: #b63436;
+}
+.receiver-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.receiver-actions button {
+  height: 35px;
+  padding: 0 11px;
+}
+.receiver-actions svg {
+  width: 16px;
+}
+.delivery-form select {
+  display: block;
+  width: 100%;
+  height: 38px;
+  border: 1px solid #dfe2e7;
+  background: white;
+  border-radius: 7px;
+  margin-top: 7px;
+  padding: 0 8px;
+}
+.delivery-form > label,
+.delivery-form > .fields {
+  margin-top: 14px;
+}
+.delivery-form label:has(input[type='checkbox']) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.delivery-filters {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 7px;
+  max-height: 220px;
+  overflow: auto;
+}
+@media (max-width: 720px) {
+  .receivers article {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 16px;
+  }
+  .receiver-actions {
+    grid-column: 1/-1;
+  }
+  .delivery-form .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .title:has(+ .delivery-note) {
+    flex-wrap: wrap;
+  }
 }
 .stats,
 .middle {

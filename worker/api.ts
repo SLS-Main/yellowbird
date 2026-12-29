@@ -1,4 +1,5 @@
 import { command, digest, installScript, release, secret } from './installer.ts'
+import { configured, dispatch, endpoints, manage } from './endpoints.ts'
 import {
   configuration,
   defaultICMP,
@@ -17,9 +18,13 @@ import {
   type Scan,
 } from './model.ts'
 
+export type EventMessage = Alert | { dispatch: true }
 export interface Env {
   DB: D1Database
-  EVENTS: Queue<Alert>
+  EVENTS: Queue<EventMessage>
+  ALERT_KEY?: string
+  ALERT_HOSTS?: string
+  LOCAL_PREVIEW?: string
   BINARIES?: R2Bucket
   ASSETS: Fetcher
   ADMIN_HOST: string
@@ -76,6 +81,8 @@ export async function admin(req: Request, env: Env, email: string, local = false
       email,
       local,
       now,
+      endpoints: await endpoints(db),
+      endpoints_ready: configured(env),
       canaries: (fleet.results as Row[]).map(unpack),
       alerts: (alerts.results as AlertRow[]).map((a) => ({
         ...a,
@@ -91,6 +98,9 @@ export async function admin(req: Request, env: Env, email: string, local = false
     'Invalid origin',
     403,
   )
+  const endpoint = pathname.match(/^\/api\/endpoints(?:\/([\w-]+)(\/test)?)?$/)
+  if (endpoint)
+    return manage(env, req.method, endpoint, endpoint[2] || req.method === 'DELETE' ? {} : await read(req))
   const ack = pathname.match(/^\/api\/alerts\/([\w-]+)\/([\w-]+)$/)
   if (req.method === 'POST' && ack) {
     await db
@@ -436,42 +446,46 @@ export function alertContext(c: Canary, protocol: string, action: string, meta?:
   }
 }
 
-export async function consume(batch: MessageBatch<Alert>, env: Env) {
-  await env.DB.batch(
-    batch.messages.map(({ body: a }) =>
-      env.DB.prepare(
-        `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan,icmp)
+export async function consume(batch: MessageBatch<EventMessage>, env: Env) {
+  const alerts = batch.messages.map((m) => m.body).filter((a): a is Alert => 'agent_id' in a)
+  if (alerts.length)
+    await env.DB.batch(
+      alerts.map((a) =>
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO alerts(agent_id,id,protocol,action,source,destination,occurred_at,received_at,decoy_path,decoy_hostname,share_name,file_size,http_method,http_status,scan,icmp)
      SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM canaries WHERE id=?`,
-      ).bind(
-        a.id,
-        a.protocol,
-        a.action,
-        a.source,
-        a.destination,
-        a.occurred_at,
-        a.received_at,
-        a.decoy_path ?? null,
-        a.decoy_hostname ?? null,
-        a.share_name ?? null,
-        a.file_size ?? null,
-        a.http_method ?? null,
-        a.http_status ?? null,
-        a.scan ? JSON.stringify(a.scan) : null,
-        a.icmp ? JSON.stringify(a.icmp) : null,
-        a.agent_id,
+        ).bind(
+          a.id,
+          a.protocol,
+          a.action,
+          a.source,
+          a.destination,
+          a.occurred_at,
+          a.received_at,
+          a.decoy_path ?? null,
+          a.decoy_hostname ?? null,
+          a.share_name ?? null,
+          a.file_size ?? null,
+          a.http_method ?? null,
+          a.http_status ?? null,
+          a.scan ? JSON.stringify(a.scan) : null,
+          a.icmp ? JSON.stringify(a.icmp) : null,
+          a.agent_id,
+        ),
       ),
-    ),
-  )
+    )
+  await dispatch(env)
 }
 export async function maintain(env: Env) {
   const now = Date.now()
   await env.DB.batch([
     env.DB.prepare(
-      'UPDATE canaries SET offline_since=? WHERE offline_since IS NULL AND COALESCE(last_seen,enrolled_at)<?',
+      `UPDATE canaries SET offline_since=? WHERE offline_since IS NULL AND COALESCE(last_seen,enrolled_at)<? ${env.LOCAL_PREVIEW ? "AND id NOT LIKE 'demo-%'" : ''}`,
     ).bind(now, now - offlineAfter),
     env.DB.prepare('UPDATE canaries SET enrollment_hash=NULL,expires_at=NULL WHERE expires_at<=?').bind(
       now,
     ),
     env.DB.prepare('DELETE FROM alerts WHERE received_at<?').bind(now - 30 * 86400000),
   ])
+  await dispatch(env)
 }

@@ -4,6 +4,34 @@ export const actionLabels = Object.values(actions)
   .map(({ label }) => label)
   .sort()
 
+export const endpointKinds = {
+  smtp: 'Email (SMTP)',
+  webhook: 'HTTPS webhook',
+  slack: 'Slack',
+  teams: 'Microsoft Teams',
+  discord: 'Discord',
+  pagerduty: 'PagerDuty',
+} as const
+export type EndpointKind = keyof typeof endpointKinds
+export const deliveryActions: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(actions).map(([key, item]) => [key, item.label])),
+  offline: 'canary offline',
+  network_discovery: 'network discovery detected',
+}
+export type Endpoint = {
+  id: string
+  name: string
+  kind: EndpointKind
+  actions: string[]
+  enabled: boolean
+  revision: number
+  last_sent: number | null
+  last_attempt: number | null
+  last_error: string | null
+  pending: number
+  failed: number
+}
+
 export function actionDefinition(action: unknown) {
   return typeof action === 'string' && Object.hasOwn(actions, action)
     ? actions[action as keyof typeof actions]
@@ -126,6 +154,8 @@ export type Alert = {
   acknowledged_by: string | null
 }
 export type Snapshot = {
+  endpoints: Endpoint[]
+  endpoints_ready: boolean
   email: string
   local: boolean
   now: number

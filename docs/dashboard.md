@@ -85,11 +85,46 @@ Upgrades require a complete dashboard installation with the original service acc
 
 ### Reviewing alerts
 
-The dashboard refreshes every 15 seconds while visible and when you return to the tab. New open alerts in the latest 100 appear in a notification grouped by protocol and action. Select it to review individual alerts. Dismissing the notification leaves alerts open. For delivery while the dashboard is closed or during bursts exceeding that window, configure [agent webhooks](standalone-configuration.md#alerts).
+The dashboard refreshes every 15 seconds while visible and when you return to the tab. New open alerts in the latest 100 appear in a notification grouped by protocol and action. Select it to review individual alerts. Dismissing the notification leaves alerts open. For delivery while the dashboard is closed or during bursts exceeding that window, configure [alert destinations](#alert-destinations). Standalone agents can use [agent webhooks](standalone-configuration.md#alerts).
 
 In **Alerts**, filter by action and acknowledgment status, or search by filename, hostname, share, endpoint or HTTP status. A file open records access, a read indicates content was sent, and a download means the agent sent the whole file. Previewing a document can also trigger a download. Blocked changes, transfer failures and requests for unknown paths each have separate alerts. See [alert actions](standalone-configuration.md#alert-actions).
 
 The scheduled handler runs every minute; after two minutes without a heartbeat it adds a single offline alert. Pending tokens do not trigger outages. Alerts expire after 30 days. Monitor the dead-letter queue for undelivered events.
+
+### Alert destinations
+
+**Production setup.** Apply migrations through `0006_alert_endpoints.sql` and deploy the matching Worker. For the first setup, generate a random 32-byte key with `openssl rand -hex 32`, store it in a password manager and paste the 64 hex characters into the prompt:
+
+```sh
+npx wrangler secret put ALERT_KEY -c wrangler.deploy.jsonc
+```
+
+Keep this secret across deployments. It protects all connection details, including recipients, webhook URLs and passwords, with AES-256-GCM. Losing or replacing it requires re-entering every connection. The dashboard works without the key but cannot configure or send notifications. Optionally set `ALERT_HOSTS` under `vars` in your deployment config to restrict outbound deliveries to comma-separated, exact DNS hostnames. Keep provider URLs and authentication headers out of logs.
+
+**Local preview.** The startup scripts create a private, ignored `.dev.vars` file containing a separate `ALERT_KEY` if the file does not already exist. For an existing file, add a unique key manually. Local delivery requires explicit host approval. For example, add the following line to `.dev.vars` and restart the preview:
+
+```ini
+ALERT_HOSTS=smtp.example.org,hooks.slack.com,alerts.example.org
+```
+
+Approve only trusted receivers. Anyone with access to the unauthenticated preview can manage destinations, send tests and route fleet data to any account on an approved host. Use disposable test credentials. The LAN launcher runs maintenance once per minute. With the loopback-only `npm run dev` server, deliveries run on incoming batches; trigger maintenance manually for offline alerts and idle retries with `curl -X POST -H 'X-Yellowbird: 1' http://127.0.0.1:8787/local/maintain`.
+
+**Configure delivery.** Open **Destinations** and select a provider. Give it a unique name and choose **All alerts** or **Selected actions**. To test first, clear **Enable delivery**, save and click **Send test**. Verify receipt, then use **Edit** to enable delivery. You can create up to 12 destinations. Filters apply to new alerts from every enrolled canary. For example, send file downloads and blocked writes to the security team, and route offline alerts and port scans to the on-call service. **Port scan detected** includes reconnaissance preceded by a ping.
+
+| Provider | Connection |
+| --- | --- |
+| Email (SMTP) | Public server hostname, TLS on port 465 or required STARTTLS on 587, username and password or app password (AUTH PLAIN or LOGIN), authorized sender and up to ten comma-separated recipients. Recipients appear together in the To header. |
+| HTTPS webhook | HTTPS URL on port 443 and optional bearer token. Accept JSON POSTs and return a 2xx status directly. Redirects are rejected. |
+| Slack | Incoming webhook URL for the target channel. |
+| Microsoft Teams | Workflow webhook URL that accepts an Adaptive Card message via POST. |
+| Discord | Channel webhook URL. Automatic mentions are disabled. |
+| PagerDuty | Events API v2 integration routing key for `events.pagerduty.com`. **Tests trigger real incidents.** Scans use critical severity, other events use warning. Resolve incidents in PagerDuty. |
+
+Each generic webhook receives `event` (`yellowbird.alert` or `yellowbird.test`), `id`, `canary`, `location`, `summary`, `priority` and `alert`. The nested alert contains dashboard event fields including timestamps in milliseconds, source, destination and relevant file, scan or ICMP details. Tests set `alert` to `null`. Deduplicate retries by the `Idempotency-Key` header, which matches `id`. PagerDuty uses the same identifier as its deduplication key. Email and chat deliveries can group several alerts; long chat messages may abbreviate details.
+
+Deliveries are queued with the first insertion of each matching alert, including centrally detected outages and network discovery. Changes to an existing discovery group do not send another notification. Delivery failures retry after approximately 1, 2, 4 and 8 minutes; the fifth failure stops retries. A provider may receive a duplicate if it accepted a message before the worker lost the response. **Destinations** shows the last success, recent error and queued and failed counts. Tests are sent immediately, once per ten seconds per destination, and update the same status. Acceptance confirms the receiver handled the request; verify downstream processing separately.
+
+Pausing skips new alerts and holds existing queued deliveries. Filter edits affect future alerts. Replacing connection settings or deleting a destination clears its outstanding work; in-flight requests may finish. Deleting a canary or expiring an alert also removes associated delivery records. Only the control plane needs these credentials. Existing managed agents require no update.
 
 ### Port scans
 
@@ -116,7 +151,7 @@ See [ICMP detection](standalone-configuration.md#icmp-detection) for protocol sc
 - **Alerts**: file and directory events include the configured virtual path when it still exists in the current revision. The dashboard omits unknown names and file contents from alerts.
 - **HTTP and HTTPS**: customize the server header, page title, message and status. HTTPS can use a separate certificate hostname. SSH and FTP preview their greeting. MySQL and MS SQL advertise configurable versions; RDP can report a TLS or NLA requirement. These database and RDP exchanges have no hostname field.
 
-When upgrading, apply D1 migrations through `0005_icmp.sql`, deploy the Worker, then upgrade the Linux agents. For SYN and ICMP monitoring, check the [service capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` after unit changes and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Upgrade agents before changing ICMP defaults because older agents reject unfamiliar configuration fields. Check the reported revision and coverage after the next heartbeat.
+When upgrading, apply D1 migrations through `0006_alert_endpoints.sql`, deploy the Worker, then upgrade the Linux agents. For SYN and ICMP monitoring, check the [service capabilities](../packaging/systemd/canary.service), run `sudo systemctl daemon-reload` after unit changes and restart `canary`. Regenerate pending installation commands after the installer changes. An older Worker rejects batches containing unfamiliar actions. Upgrade agents before changing ICMP defaults because older agents reject unfamiliar configuration fields. Check the reported revision and coverage after the next heartbeat.
 
 ## LAN preview
 

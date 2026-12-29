@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Bird,
   Bell,
+  Send,
   Plus,
   ChevronRight,
   ArrowRight,
@@ -44,9 +45,10 @@ import {
 import { agent, ago, request, title, targets, affected, icmpType } from './api'
 import { Chart } from './chart'
 import { Dialogs, type Modal } from './dialogs'
+import { Destinations } from './destinations'
 import './styles.css'
 
-const pages = { Overview: LayoutDashboard, Canaries: Bird, Alerts: Bell }
+const pages = { Overview: LayoutDashboard, Canaries: Bird, Alerts: Bell, Destinations: Send }
 type Page = keyof typeof pages
 const pageFromHash = (): Page =>
   Object.hasOwn(pages, location.hash.slice(1)) ? (location.hash.slice(1) as Page) : 'Overview'
@@ -626,11 +628,21 @@ function App() {
         <div className="content">
           <div className="title">
             <h1>{page}</h1>
-            {page !== 'Alerts' && (
-              <button className="primary" disabled={!data} onClick={() => open({ kind: 'edit' })}>
-                <Plus />
-                Add canary
+            {page === 'Destinations' ? (
+              <button
+                className="primary"
+                disabled={!data?.endpoints_ready}
+                onClick={() => open({ kind: 'endpoint' })}
+              >
+                <Plus /> Add destination
               </button>
+            ) : (
+              page !== 'Alerts' && (
+                <button className="primary" disabled={!data} onClick={() => open({ kind: 'edit' })}>
+                  <Plus />
+                  Add canary
+                </button>
+              )
             )}
           </div>
           {error && (
@@ -651,7 +663,9 @@ function App() {
                   </div>
                 </>
               )}
-              {page === 'Alerts' ? (
+              {page === 'Destinations' ? (
+                <Destinations {...{ data, open, refresh }} />
+              ) : page === 'Alerts' ? (
                 <AlertList key={reviewKey} {...{ data, open }} />
               ) : (
                 <Fleet
