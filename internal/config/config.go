@@ -65,6 +65,7 @@ type ServiceConfig struct {
 	Type          string            `json:"type"`
 	Listen        string            `json:"listen"`
 	Banner        string            `json:"banner,omitempty"`
+	Hostname      string            `json:"hostname,omitempty"`
 	Files         []DecoyFile       `json:"files,omitempty"`
 	Share         string            `json:"share,omitempty"`
 	Page          *Page             `json:"page,omitempty"`

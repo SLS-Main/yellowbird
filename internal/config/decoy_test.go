@@ -15,6 +15,9 @@ func TestDecoyOptions(t *testing.T) {
 		t.Fatalf("remote: %v", err)
 	}
 	for _, s := range []ServiceConfig{
+		{Type: "http", Hostname: "bad\r\nHeader: value"},
+		{Type: "ssh", Hostname: "-bad"},
+		{Type: "ssh", Hostname: strings.Repeat("x", 64)},
 		{Type: "ftp", Files: []DecoyFile{{Path: "../outside"}}},
 		{Type: "ftp", Files: []DecoyFile{{Path: "/etc/passwd"}}},
 		{Type: "ftp", Files: []DecoyFile{{Path: `folder\bad`}}},
@@ -34,5 +37,16 @@ func TestDecoyOptions(t *testing.T) {
 		if s.validateDecoy() == nil {
 			t.Errorf("accepted invalid settings for %s", s.Type)
 		}
+	}
+}
+
+func TestCustomGreeting(t *testing.T) {
+	s := ServiceConfig{Type: "ssh", Hostname: "bastion-1", Banner: "SSH-2.0-OpenSSH_9.2"}
+	if s.Greeting() != "SSH-2.0-OpenSSH_9.2 bastion-1" {
+		t.Fatal(s.Greeting())
+	}
+	s.Banner = "SSH-2.0-OpenSSH_9.2 host={hostname}"
+	if s.Greeting() != "SSH-2.0-OpenSSH_9.2 host=bastion-1" {
+		t.Fatal(s.Greeting())
 	}
 }

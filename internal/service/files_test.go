@@ -19,7 +19,7 @@ import (
 func TestFTPReadOnly(t *testing.T) {
 	const addr = "127.0.0.1:0"
 	cfg := config.Config{Agent: config.AgentConfig{ID: "lab", MaxConnections: 2, CaptureBytes: 100},
-		Services: []config.ServiceConfig{{Type: "ftp", ID: "ftp", Listen: addr, Files: []config.DecoyFile{{Path: "Sales/April.csv", Content: "sales,10\n"}}}}}
+		Services: []config.ServiceConfig{{Type: "ftp", ID: "ftp", Hostname: "reports.example.test", Listen: addr, Files: []config.DecoyFile{{Path: "Sales/April.csv", Content: "sales,10\n"}}}}}
 	got := make(chan events.Event, 8)
 	m, err := Prepare(context.Background(), cfg, nil, func(e events.Event) { got <- e }, func(err error) { t.Error(err) })
 	if err != nil {
@@ -45,7 +45,7 @@ func TestFTPReadOnly(t *testing.T) {
 		}
 		return line
 	}
-	send("", "220")
+	send("", "220 reports.example.test ")
 	send("USER anonymous", "230")
 	send("PORT 127,0,0,1,0,80", "550")
 	send("STOR hidden", "550")
@@ -82,7 +82,7 @@ func TestFTPReadOnly(t *testing.T) {
 
 func TestSMBGuestShare(t *testing.T) {
 	var alerts []string
-	s := smbSession{root: virtualTree([]config.DecoyFile{{Path: "April.csv", Content: "sales,10\n"}}), share: "Reports", handles: map[uint64]*smbHandle{}, notify: func(a string, e *entry) { alerts = append(alerts, a+e.path) }}
+	s := smbSession{root: virtualTree([]config.DecoyFile{{Path: "April.csv", Content: "sales,10\n"}}), hostname: "nas-01", share: "Reports", handles: map[uint64]*smbHandle{}, notify: func(a string, e *entry) { alerts = append(alerts, a+e.path) }}
 	request := func(cmd byte, b []byte, status uint32) []byte {
 		t.Helper()
 		h := make([]byte, 64)
@@ -128,6 +128,12 @@ func TestSMBGuestShare(t *testing.T) {
 	}
 	request(14, q, 0x80000006)
 	file := open("april.CSV", 0)
+	info := make([]byte, 40)
+	info[2], info[3] = 1, 49
+	copy(info[24:], file[64:80])
+	if name := strings.ReplaceAll(string(request(16, info, 0)[12:]), "\x00", ""); name != `\\nas-01\Reports\April.csv` {
+		t.Fatal(name)
+	}
 	read := make([]byte, 48)
 	read[4] = 32
 	copy(read[16:32], file[64:80])
@@ -144,10 +150,10 @@ func TestSMBGuestShare(t *testing.T) {
 }
 
 func TestCustomServiceResponses(t *testing.T) {
-	h := httpListener{listenerBase: listenerBase{config: config.ServiceConfig{Page: &config.Page{Title: "Maintenance", Message: "<script>bad</script>", Status: 503}}, sink: func(events.Event) {}}}
+	h := httpListener{listenerBase: listenerBase{config: config.ServiceConfig{Hostname: "portal.example.test", Page: &config.Page{Title: "Maintenance {hostname}", Message: "<script>bad</script>", Status: 503}}, sink: func(events.Event) {}}}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
-	if w.Code != 503 || strings.Contains(w.Body.String(), "<script>") || !strings.Contains(w.Body.String(), "Maintenance") {
+	if w.Code != 503 || w.Header().Get("X-Served-By") != "portal.example.test" || strings.Contains(w.Body.String(), "<script>") || !strings.Contains(w.Body.String(), "Maintenance portal.example.test") {
 		t.Fatal(w.Body.String())
 	}
 	cert, err := certificate("", "", "portal.example.test")

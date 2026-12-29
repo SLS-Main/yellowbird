@@ -93,6 +93,8 @@ func (t *tcpListener) handle(conn net.Conn) {
 	_ = conn.SetDeadline(at.Add(8 * time.Second))
 	custom := t.config.Banner
 	switch t.config.Type {
+	case "ftp", "ssh":
+		custom = t.config.Greeting()
 	case "mysql", "mssql":
 		custom = t.config.ServerVersion
 	case "rdp":

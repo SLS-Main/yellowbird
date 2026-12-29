@@ -66,7 +66,11 @@ func prepareBinding(ctx context.Context, base listenerBase, previous *Manager, s
 	switch s.Type {
 	case "http", "https":
 		if s.Type == "https" {
-			cert, err := certificate(s.Certificate, s.PrivateKey, s.TLSName)
+			name := s.TLSName
+			if name == "" {
+				name = s.Hostname
+			}
+			cert, err := certificate(s.Certificate, s.PrivateKey, name)
 			if err != nil {
 				raw.Close()
 				return binding{}, fmt.Errorf("load TLS certificate: %w", err)

@@ -25,6 +25,7 @@ Every service has an explicit `enabled` switch. It defaults to `true` for compat
 - `banner` sets the HTTP(S) Server header or the SSH/FTP greeting. The agent adds the required line ending to SSH/FTP greetings.
 - `certificate` and `private_key` select a PEM certificate for HTTPS. If omitted, HTTPS generates a temporary self-signed certificate on startup.
 - `metadata` adds operator-defined labels to every event from the service.
+- `hostname` is the fictional identity advertised by a service. FTP and SSH include it in their greeting. HTTP(S) returns `X-Served-By` and HTTPS uses it on the generated certificate unless `tls_name` overrides it. Use `{hostname}` to place it in banners or web page text. An SMB2 guest share derives its server identifier and volume label from the hostname and includes it in network physical name responses. These settings do not change the Linux hostname, network bindings or DNS.
 - HTTP(S) accepts `page`, for example `{"title":"Service unavailable","message":"Scheduled maintenance until 06:00 UTC.","status":503}`. Text is HTML escaped. Allowed statuses: 200, 403, 404, 503. Titles are limited to 160 bytes and messages to 4096 bytes. Use `tls_name` for the hostname on a generated HTTPS certificate.
 - `server_version` sets the version in MySQL greetings (e.g. `8.4.2`) or MS SQL PRELOGIN responses (e.g. `16.0.1000`). RDP `rdp_security` values `tls` and `nla` return the corresponding security requirement during negotiation. These services stop after the initial exchange.
 

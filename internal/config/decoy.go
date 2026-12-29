@@ -77,14 +77,35 @@ func (s ServiceConfig) validateDecoy() error {
 			return errors.New("invalid web page status")
 		}
 	}
-	if s.TLSName != "" {
-		if s.Type != "https" || s.Certificate != "" || len(s.TLSName) > 253 {
-			return errors.New("TLS name requires a generated HTTPS certificate")
+	if s.TLSName != "" && (s.Type != "https" || s.Certificate != "") {
+		return errors.New("TLS name requires a generated HTTPS certificate")
+	}
+	for _, name := range []string{s.Hostname, s.TLSName} {
+		if name == "" {
+			continue
 		}
-		for _, label := range strings.Split(s.TLSName, ".") {
+		if len(name) > 253 {
+			return errors.New("hostname exceeds 253 bytes")
+		}
+		for _, label := range strings.Split(name, ".") {
 			if !dnsLabel.MatchString(label) {
-				return errors.New("invalid TLS hostname")
+				return errors.New("invalid hostname")
 			}
+		}
+	}
+	if s.Hostname != "" {
+		switch s.Type {
+		case "ssh", "ftp":
+			limit := 510
+			if s.Type == "ssh" {
+				limit = 253
+			}
+			if len(s.Greeting()) > limit {
+				return errors.New("hostname and greeting exceed protocol length")
+			}
+		case "http", "https", "smb":
+		default:
+			return errors.New("hostname unsupported on this protocol")
 		}
 	}
 	if v := s.ServerVersion; v != "" && !(s.Type == "mysql" && mysqlVersion.MatchString(v) || s.Type == "mssql" && sqlVersion.MatchString(v)) {
@@ -94,4 +115,27 @@ func (s ServiceConfig) validateDecoy() error {
 		return errors.New("invalid RDP security requirement")
 	}
 	return nil
+}
+
+// Greeting returns the one-line identity for SSH and FTP. A placeholder
+// lets the operator choose where to put the hostname in custom greetings.
+func (s ServiceConfig) Greeting() string {
+	line := strings.TrimRight(s.Banner, "\r\n")
+	if line == "" {
+		if s.Type == "ssh" {
+			line = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"
+		} else {
+			line = "220 FTP Server ready."
+		}
+	}
+	if s.Hostname == "" {
+		return line
+	}
+	if strings.Contains(line, "{hostname}") {
+		return strings.ReplaceAll(line, "{hostname}", s.Hostname)
+	}
+	if s.Type == "ftp" {
+		return "220 " + s.Hostname + " " + strings.TrimPrefix(line, "220 ")
+	}
+	return line + " " + s.Hostname
 }

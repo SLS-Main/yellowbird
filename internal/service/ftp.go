@@ -25,10 +25,7 @@ func (t *tcpListener) serveFTP(conn net.Conn, notify fileEvent) {
 	defer closeData()
 	reply := func(line string) { _, _ = io.WriteString(conn, line+"\r\n") }
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	greeting := strings.TrimRight(t.config.Banner, "\r\n")
-	if greeting == "" {
-		greeting = "220 FTP Server ready."
-	}
+	greeting := t.config.Greeting()
 	if !strings.HasPrefix(greeting, "220 ") {
 		greeting = "220 " + greeting
 	}

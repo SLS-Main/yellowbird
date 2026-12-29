@@ -3,6 +3,7 @@ package service
 // Minimal SMB2 guest disk share. Session setup always selects guest; no
 // authentication challenge, credential processing, signing or writable handles.
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"io"
 	"net"
@@ -27,6 +28,7 @@ type smbHandle struct {
 type smbSession struct {
 	root                         *entry
 	share                        string
+	hostname                     string
 	notify                       fileEvent
 	negotiated, guest, connected bool
 	handles                      map[uint64]*smbHandle
@@ -34,7 +36,10 @@ type smbSession struct {
 }
 
 func (t *tcpListener) serveSMB(conn net.Conn, notify fileEvent) {
-	s := smbSession{root: t.root, share: t.config.Share, notify: notify, handles: make(map[uint64]*smbHandle)}
+	s := smbSession{root: t.root, share: t.config.Share, hostname: t.config.Hostname, notify: notify, handles: make(map[uint64]*smbHandle)}
+	if s.hostname == "" {
+		s.hostname = "FILESERVER"
+	}
 	if s.share == "" {
 		s.share = "Public"
 	}
@@ -129,7 +134,8 @@ func (s *smbSession) negotiate(dialect uint16) []byte {
 	le.PutUint16(b, 65)
 	le.PutUint16(b[2:], 1)
 	le.PutUint16(b[4:], dialect)
-	copy(b[8:24], s.share)
+	guid := sha256.Sum256([]byte(strings.ToLower(s.hostname)))
+	copy(b[8:24], guid[:16])
 	for _, p := range []int{28, 32, 36} {
 		le.PutUint32(b[p:], 65536)
 	}
@@ -309,7 +315,7 @@ func (s *smbSession) command(p []byte, previous *uint64) ([]byte, uint32) {
 		s.notify("directory_list", f)
 		return smbBuffer(list), 0
 	case 16: // QUERY_INFO
-		return smbInfo(f, b[2], b[3])
+		return s.info(f, b[2], b[3])
 	}
 	return nil, smbUnsupported
 }
@@ -368,7 +374,20 @@ func smbListing(dir *entry, class byte, pattern string) []byte {
 	return out
 }
 
-func smbInfo(f *entry, kind, class byte) ([]byte, uint32) {
+func (s *smbSession) info(f *entry, kind, class byte) ([]byte, uint32) {
+	if kind == 2 && class == 1 { // FILE_FS_VOLUME_INFORMATION
+		label := strings.ToUpper(strings.Split(s.hostname, ".")[0])
+		label = label[:min(32, len(label))]
+		data := make([]byte, 18+2*len(label))
+		le.PutUint64(data, fileTime(s.root.modified.AddDate(-1, 0, 0)))
+		serial := sha256.Sum256([]byte(label))
+		copy(data[8:12], serial[:4])
+		le.PutUint32(data[12:], uint32(len(label)*2))
+		for i := range label {
+			data[18+i*2] = label[i]
+		}
+		return smbBuffer(data), 0
+	}
 	if kind == 2 && (class == 3 || class == 7) { // FILE_FS_SIZE or FILE_FS_FULL_SIZE
 		data := make([]byte, 32)
 		le.PutUint64(data, 33554432)
@@ -395,6 +414,14 @@ func smbInfo(f *entry, kind, class byte) ([]byte, uint32) {
 		data[32] = 0x21
 	}
 	switch class {
+	case 49: // FILE_NETWORK_PHYSICAL_NAME_INFORMATION
+		name := `\\` + s.hostname + `\` + s.share + strings.ReplaceAll(f.path, "/", `\`)
+		data := make([]byte, 4+len(name)*2)
+		le.PutUint32(data, uint32(len(name)*2))
+		for i := range name {
+			data[4+i*2] = name[i]
+		}
+		return smbBuffer(data), 0
 	case 4:
 		return smbBuffer(data[:40]), 0
 	case 5:

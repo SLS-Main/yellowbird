@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -94,10 +95,19 @@ func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Payload: base64.StdEncoding.EncodeToString(body), Metadata: metadata,
 	})
 	banner := h.config.Banner
+	expand := func(value string) string {
+		if h.config.Hostname == "" {
+			return value
+		}
+		return strings.ReplaceAll(value, "{hostname}", h.config.Hostname)
+	}
+	if h.config.Hostname != "" {
+		w.Header().Set("X-Served-By", h.config.Hostname)
+	}
 	if banner == "" {
 		banner = "nginx"
 	}
-	w.Header().Set("Server", banner)
+	w.Header().Set("Server", expand(banner))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if page := h.config.Page; page != nil {
 		status := page.Status
@@ -110,7 +120,7 @@ func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 		w.WriteHeader(status)
-		fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%[1]s</title><style>body{font:16px/1.6 system-ui;color:#243446;max-width:46rem;margin:12vh auto;padding:2rem}h1{font-size:1.7rem;border-bottom:1px solid #ddd;padding-bottom:.7rem}p{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>%[1]s</h1><p>%[2]s</p></body></html>`, html.EscapeString(title), html.EscapeString(page.Message))
+		fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%[1]s</title><style>body{font:16px/1.6 system-ui;color:#243446;max-width:46rem;margin:12vh auto;padding:2rem}h1{font-size:1.7rem;border-bottom:1px solid #ddd;padding-bottom:.7rem}p{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>%[1]s</h1><p>%[2]s</p></body></html>`, html.EscapeString(expand(title)), html.EscapeString(expand(page.Message)))
 		return
 	}
 	w.WriteHeader(http.StatusOK)
