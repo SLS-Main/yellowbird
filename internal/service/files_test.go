@@ -1,0 +1,166 @@
+package service
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-canary-platform/canary/internal/config"
+	"github.com/open-canary-platform/canary/internal/events"
+)
+
+func TestFTPReadOnly(t *testing.T) {
+	const addr = "127.0.0.1:0"
+	cfg := config.Config{Agent: config.AgentConfig{ID: "lab", MaxConnections: 2, CaptureBytes: 100},
+		Services: []config.ServiceConfig{{Type: "ftp", ID: "ftp", Listen: addr, Files: []config.DecoyFile{{Path: "Sales/April.csv", Content: "sales,10\n"}}}}}
+	got := make(chan events.Event, 8)
+	m, err := Prepare(context.Background(), cfg, nil, func(e events.Event) { got <- e }, func(err error) { t.Error(err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Start()
+	defer m.Stop(context.Background())
+	c, err := net.Dial("tcp", m.bindings[addr].raw.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	r := bufio.NewReader(c)
+	send := func(cmd, want string) string {
+		t.Helper()
+		if cmd != "" {
+			fmt.Fprintf(c, "%s\r\n", cmd)
+		}
+		line, err := r.ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, want) {
+			t.Fatalf("%s: %s %v", cmd, line, err)
+		}
+		return line
+	}
+	send("", "220")
+	send("USER anonymous", "230")
+	send("PORT 127,0,0,1,0,80", "550")
+	send("STOR hidden", "550")
+	send("RETR ../../etc/passwd", "550")
+	send("CWD Sales", "250")
+	for _, tc := range []struct{ cmd, want string }{{"NLST", "April.csv\r\n"}, {"RETR April.csv", "sales,10\n"}} {
+		var port int
+		fmt.Sscanf(send("EPSV", "229"), "229 Entering Extended Passive Mode (|||%d|)", &port)
+		data, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data.SetDeadline(time.Now().Add(2 * time.Second))
+		send(tc.cmd, "150")
+		raw, err := io.ReadAll(data)
+		data.Close()
+		if err != nil || string(raw) != tc.want {
+			t.Fatalf("%s: %q %v", tc.cmd, raw, err)
+		}
+		send("", "226")
+	}
+	send("QUIT", "221")
+	for _, action := range []string{"connection", "directory_list", "file_read"} {
+		select {
+		case e := <-got:
+			if e.Action != action || e.Payload != "" || (action == "file_read" && e.Metadata["decoy_path"] != "/Sales/April.csv") {
+				t.Fatalf("unexpected event: %+v", e)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing " + action)
+		}
+	}
+}
+
+func TestSMBGuestShare(t *testing.T) {
+	var alerts []string
+	s := smbSession{root: virtualTree([]config.DecoyFile{{Path: "April.csv", Content: "sales,10\n"}}), share: "Reports", handles: map[uint64]*smbHandle{}, notify: func(a string, e *entry) { alerts = append(alerts, a+e.path) }}
+	request := func(cmd byte, b []byte, status uint32) []byte {
+		t.Helper()
+		h := make([]byte, 64)
+		copy(h, "\xfeSMB\x40")
+		h[12] = cmd
+		out := s.respond(append(h, b...))
+		if len(out) < 64 || le.Uint32(out[8:]) != status {
+			t.Fatalf("SMB command %d: %x", cmd, out)
+		}
+		return out[64:]
+	}
+	withName := func(size, field int, name string) []byte {
+		b := make([]byte, size+2*len(name))
+		le.PutUint16(b[field:], uint16(size+64))
+		le.PutUint16(b[field+2:], uint16(2*len(name)))
+		for i := range name {
+			b[size+i*2] = name[i]
+		}
+		return b
+	}
+	request(5, nil, smbDenied)
+	neg := make([]byte, 38)
+	neg[2], neg[36], neg[37] = 1, 16, 2
+	request(0, neg, 0)
+	if request(1, make([]byte, 24), 0)[2] != 1 {
+		t.Fatal("expected guest")
+	}
+	request(3, withName(8, 4, `\\host\wrong`), 0xc00000cc)
+	request(3, withName(8, 4, `\\host\Reports`), 0)
+	open := func(name string, status uint32) []byte {
+		b := withName(56, 44, name)
+		b[36] = 1
+		return request(5, b, status)
+	}
+	open(`..\etc\passwd`, 0xc0000034)
+	dir := open("", 0)
+	q := withName(32, 24, "*")
+	q[2], q[30] = 37, 1
+	copy(q[8:24], dir[64:80])
+	list := request(14, q, 0)
+	if le.Uint64(list[8+40:]) != 9 {
+		t.Fatal("directory reports wrong file size")
+	}
+	request(14, q, 0x80000006)
+	file := open("april.CSV", 0)
+	read := make([]byte, 48)
+	read[4] = 32
+	copy(read[16:32], file[64:80])
+	if string(request(8, read, 0)[16:]) != "sales,10\n" {
+		t.Fatal("wrong contents")
+	}
+	request(9, nil, smbDenied)
+	request(17, nil, smbDenied)
+	read[8] = 255
+	request(8, read, 0xc0000011)
+	if strings.Join(alerts, ",") != "directory_list/,file_read/April.csv" {
+		t.Fatal(alerts)
+	}
+}
+
+func TestCustomServiceResponses(t *testing.T) {
+	h := httpListener{listenerBase: listenerBase{config: config.ServiceConfig{Page: &config.Page{Title: "Maintenance", Message: "<script>bad</script>", Status: 503}}, sink: func(events.Event) {}}}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 503 || strings.Contains(w.Body.String(), "<script>") || !strings.Contains(w.Body.String(), "Maintenance") {
+		t.Fatal(w.Body.String())
+	}
+	cert, err := certificate("", "", "portal.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(cert.Certificate[0], []byte("portal.example.test")) {
+		t.Fatal("missing host")
+	}
+	mysql, _ := handshake("mysql", "8.4.2")
+	_, sql := handshake("mssql", "16.0.1000")
+	_, rdp := handshake("rdp", "nla")
+	if !bytes.Contains(mysql, []byte("8.4.2\x00")) || !bytes.Equal(sql[14:18], []byte{16, 0, 3, 232}) || rdp[15] != 5 {
+		t.Fatal("incorrect greeting")
+	}
+}

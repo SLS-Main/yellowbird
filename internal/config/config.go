@@ -60,14 +60,20 @@ type OrchestratorConfig struct {
 }
 
 type ServiceConfig struct {
-	ID          string            `json:"id"`
-	Enabled     *bool             `json:"enabled,omitempty"`
-	Type        string            `json:"type"`
-	Listen      string            `json:"listen"`
-	Banner      string            `json:"banner,omitempty"`
-	Certificate string            `json:"certificate,omitempty"`
-	PrivateKey  string            `json:"private_key,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
+	ID            string            `json:"id"`
+	Enabled       *bool             `json:"enabled,omitempty"`
+	Type          string            `json:"type"`
+	Listen        string            `json:"listen"`
+	Banner        string            `json:"banner,omitempty"`
+	Files         []DecoyFile       `json:"files,omitempty"`
+	Share         string            `json:"share,omitempty"`
+	Page          *Page             `json:"page,omitempty"`
+	TLSName       string            `json:"tls_name,omitempty"`
+	ServerVersion string            `json:"server_version,omitempty"`
+	RDPSecurity   string            `json:"rdp_security,omitempty"`
+	Certificate   string            `json:"certificate,omitempty"`
+	PrivateKey    string            `json:"private_key,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
 }
 
 type AlertsConfig struct {
@@ -275,6 +281,9 @@ func (c *Config) setDefaultsAndValidate() error {
 		ids[s.ID] = true
 		if !supportedServices[s.Type] {
 			return fmt.Errorf("service %q has unsupported type %q", s.ID, s.Type)
+		}
+		if err := s.validateDecoy(); err != nil {
+			return fmt.Errorf("service %q: %w", s.ID, err)
 		}
 		if s.Banner != "" {
 			switch s.Type {

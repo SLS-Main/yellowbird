@@ -25,8 +25,31 @@ Every service has an explicit `enabled` switch. It defaults to `true` for compat
 - `banner` sets the HTTP(S) Server header or the SSH/FTP greeting. The agent adds the required line ending to SSH/FTP greetings.
 - `certificate` and `private_key` select a PEM certificate for HTTPS. If omitted, HTTPS generates a temporary self-signed certificate on startup.
 - `metadata` adds operator-defined labels to every event from the service.
+- HTTP(S) accepts `page`, for example `{"title":"Service unavailable","message":"Scheduled maintenance until 06:00 UTC.","status":503}`. Text is HTML escaped. Allowed statuses: 200, 403, 404, 503. Titles are limited to 160 bytes and messages to 4096 bytes. Use `tls_name` for the hostname on a generated HTTPS certificate.
+- `server_version` sets the version in MySQL greetings (e.g. `8.4.2`) or MS SQL PRELOGIN responses (e.g. `16.0.1000`). RDP `rdp_security` values `tls` and `nla` return the corresponding security requirement during negotiation. These services stop after the initial exchange.
 
 Run `canary -config /etc/canary/config.json -validate` after editing. Configuration changes currently require a service restart in standalone mode; orchestrated agents apply validated service changes remotely.
+
+### Virtual files
+
+```json
+{
+  "id": "reports",
+  "type": "smb",
+  "listen": "127.0.0.1:4450",
+  "share": "Reports",
+  "files": [
+    {"path": "Readme.txt", "content": "Monthly reports are filed by region.\n"},
+    {"path": "West/April.csv", "content": "team,orders\nRetail,128\n", "modified": "2026-05-01"}
+  ]
+}
+```
+
+Use `type: "ftp"` with a separate port and omit `share` for anonymous FTP. An empty file list restores the original handshake-only behavior. FTP clients use `anonymous` or `ftp` and passive mode. Data transfers require an ephemeral TCP port on the same interface and a matching client IP. SMB clients connect directly to the named share (default `Public`) using SMB 2.0.2 or 2.1 guest access. Clients requiring signed, authenticated sessions or SMB3 cannot browse these files. There is no share discovery service.
+
+Each service supports 16 files of up to 4096 UTF-8 bytes each and 16 KiB total. Use relative paths up to 180 characters with up to three folders. Each name starts with an ASCII letter, digit or underscore, and allows spaces, dots, parentheses and hyphens internally (64 characters maximum). Names are case-insensitive. `modified` is an optional date from 1980 onward; the default is seven days before the listener starts.
+
+Use fictional content only: anyone reaching the service can read it. Files come from the configuration and are served from memory. The decoys never resolve paths on the host, write uploads or use real accounts. In file mode, `connection`, `directory_list` and `file_read` events omit session payloads regardless of capture settings. The latter two include the configured path in `metadata.decoy_path`.
 
 ## Alerts
 

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"math/big"
 	"net"
@@ -98,6 +99,20 @@ func (h *httpListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Server", banner)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if page := h.config.Page; page != nil {
+		status := page.Status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		title := page.Title
+		if title == "" {
+			title = http.StatusText(status)
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%[1]s</title><style>body{font:16px/1.6 system-ui;color:#243446;max-width:46rem;margin:12vh auto;padding:2rem}h1{font-size:1.7rem;border-bottom:1px solid #ddd;padding-bottom:.7rem}p{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>%[1]s</h1><p>%[2]s</p></body></html>`, html.EscapeString(title), html.EscapeString(page.Message))
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, "<!doctype html><html><head><title>Welcome</title></head><body><h1>It works!</h1></body></html>\n")
 }
@@ -119,7 +134,7 @@ func (h *httpListener) Stop(ctx context.Context) error {
 	}
 }
 
-func certificate(certPath, keyPath string) (tls.Certificate, error) {
+func certificate(certPath, keyPath, name string) (tls.Certificate, error) {
 	if certPath != "" {
 		return tls.LoadX509KeyPair(certPath, keyPath)
 	}
@@ -137,6 +152,15 @@ func certificate(certPath, keyPath string) (tls.Certificate, error) {
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback},
+	}
+	if name != "" {
+		tmpl.Subject.CommonName = name
+		tmpl.DNSNames = []string{name}
+		tmpl.IPAddresses = nil
+		if ip := net.ParseIP(name); ip != nil {
+			tmpl.IPAddresses = []net.IP{ip}
+			tmpl.DNSNames = nil
+		}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
 	if err != nil {

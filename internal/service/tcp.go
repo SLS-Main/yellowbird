@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -17,11 +18,16 @@ type tcpListener struct {
 	listener net.Listener
 	wg       sync.WaitGroup
 	mu       sync.Mutex
-	active   map[net.Conn]struct{}
+	active   map[io.Closer]struct{}
+	root     *entry
 }
 
 func newTCP(base listenerBase) *tcpListener {
-	return &tcpListener{listenerBase: base, active: make(map[net.Conn]struct{})}
+	t := &tcpListener{listenerBase: base, active: make(map[io.Closer]struct{})}
+	if len(base.config.Files) > 0 {
+		t.root = virtualTree(base.config.Files)
+	}
+	return t
 }
 
 func (t *tcpListener) start(ln net.Listener) {
@@ -65,8 +71,34 @@ func (t *tcpListener) handle(conn net.Conn) {
 		t.mu.Unlock()
 	}()
 	at := time.Now().UTC()
+	if t.root != nil {
+		// Never retain session traffic, including FTP commands or SMB setup blobs.
+		notify := func(action string, file *entry) {
+			metadata := cloneMap(t.config.Metadata)
+			if file != nil {
+				metadata["decoy_path"] = file.path
+			}
+			t.sink(events.Event{AgentID: t.agentID, ServiceID: t.config.ID, Service: t.config.Type,
+				OccurredAt: time.Now().UTC(), RemoteAddr: conn.RemoteAddr().String(), LocalAddr: conn.LocalAddr().String(),
+				Action: action, Metadata: metadata})
+		}
+		notify("connection", nil)
+		if t.config.Type == "ftp" {
+			t.serveFTP(conn, notify)
+		} else {
+			t.serveSMB(conn, notify)
+		}
+		return
+	}
 	_ = conn.SetDeadline(at.Add(8 * time.Second))
-	initial, response := handshake(t.config.Type, t.config.Banner)
+	custom := t.config.Banner
+	switch t.config.Type {
+	case "mysql", "mssql":
+		custom = t.config.ServerVersion
+	case "rdp":
+		custom = t.config.RDPSecurity
+	}
+	initial, response := handshake(t.config.Type, custom)
 	if len(initial) > 0 {
 		_, _ = conn.Write(initial)
 	}
@@ -117,17 +149,34 @@ func handshake(kind, custom string) ([]byte, []byte) {
 		return []byte(strings.TrimRight(custom, "\r\n") + "\r\n"), nil
 	case "mysql":
 		// Protocol 10 greeting. The length excludes the four-byte packet header.
-		p := []byte("\x00\x00\x00\x00\x0a8.0.36\x00\x2a\x00\x00\x00")
-		p = append(p, "canary12\x00\x01\x82\x21\x02\x00\x08\x00\x15"...)
+		if custom == "" {
+			custom = "8.0.36"
+		}
+		p := []byte("\x00\x00\x00\x00\x0a" + custom + "\x00\x2a\x00\x00\x00")
+		p = append(p, "server01\x00\x01\x82\x21\x02\x00\x08\x00\x15"...)
 		p = append(p, make([]byte, 10)...)
-		p = append(p, "canary345678\x00mysql_native_password\x00"...)
+		p = append(p, "server123456\x00mysql_native_password\x00"...)
 		p[0] = byte(len(p) - 4)
 		return p, nil
 	case "rdp":
-		return nil, []byte{0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00}
+		p := []byte{0x03, 0x00, 0x00, 0x0b, 0x06, 0xd0, 0x00, 0x00, 0x12, 0x34, 0x00}
+		if custom != "" {
+			// RDP_NEG_FAILURE: SSL_REQUIRED_BY_SERVER or HYBRID_REQUIRED_BY_SERVER.
+			code := byte(1)
+			if custom == "nla" {
+				code = 5
+			}
+			p = append(p, 3, 0, 8, 0, code, 0, 0, 0)
+			p[3], p[4] = 19, 14
+		}
+		return nil, p
 	case "mssql":
 		// TDS PRELOGIN, VERSION option at offset six after the terminator.
-		return nil, []byte{4, 1, 0, 20, 0, 0, 1, 0, 0, 0, 6, 0, 6, 0xff, 15, 0, 0, 0, 0, 0}
+		major, minor, build := 15, 0, 0
+		if custom != "" {
+			fmt.Sscanf(custom, "%d.%d.%d", &major, &minor, &build)
+		}
+		return nil, []byte{4, 1, 0, 20, 0, 0, 1, 0, 0, 0, 6, 0, 6, 0xff, byte(major), byte(minor), byte(build >> 8), byte(build), 0, 0}
 	case "smb":
 		// SMB2 NEGOTIATE error: STATUS_NOT_SUPPORTED. Never request authentication.
 		p := make([]byte, 4+64+9)

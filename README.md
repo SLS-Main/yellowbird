@@ -25,7 +25,8 @@ For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Cho
 ## Current capabilities
 
 - HTTP and HTTPS decoys with bounded request capture
-- FTP, SSH, MySQL, Microsoft SQL Server, SMB, and RDP protocol handshakes
+- Optional read-only FTP and SMB2 guest shares with virtual files, folders and access alerts
+- Custom web pages, generated HTTPS certificate names, SSH greetings, database versions and RDP negotiation responses
 - Separate disk queues for managed event uploads and each HTTPS webhook
 - At-least-once batched alert delivery with event IDs for server-side deduplication
 - Authenticated HTTPS control-plane connection, optional private CA, and optional mTLS
@@ -34,7 +35,7 @@ For a real deployment follow the [dashboard setup guide](docs/dashboard.md). Cho
 - Filtered console, JSONL file, and durable HTTPS webhook alerts for standalone deployments
 - Graceful shutdown and a hardened systemd unit
 
-The TCP decoys implement short greetings or negotiation responses. They do not provide accounts, file shares, interactive sessions or database access. HTTP and HTTPS also report connections that close before a request, including unsuccessful TLS handshakes.
+By default TCP decoys return short greetings or negotiation responses. Adding [virtual files](docs/standalone-configuration.md#virtual-files) enables anonymous FTP or a guest SMB2 share. Use fictional content only. HTTP and HTTPS also report connections that close before a request, including unsuccessful TLS handshakes.
 
 ## Build and run
 
